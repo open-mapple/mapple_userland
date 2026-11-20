@@ -54,6 +54,8 @@ codesign -s - -f --entitlements "$HERE/mstat.entitlements" "$DIR/mstat"   # msta
 # mapple-captured (the torch and a test-pattern camera for iOS's capture clients: mapple-captured.c), next to mappled
 build "$DIR/mapple-captured" "$HERE/mapple-captured.c" -framework CoreFoundation -framework CoreGraphics \
   -framework CoreMedia -framework ImageIO -framework IOSurface -lobjc
+# mapple-nanoregistry (the paired-watch registry, always empty: mapple-nanoregistry.m), next to mappled
+build "$DIR/mapple-nanoregistry" "$HERE/mapple-nanoregistry.m" -fobjc-arc -framework Foundation
 # mapple-usbd (PTP + usbmux of the std USB persona, docs/VIVA-USB-PERSONA.md), next to mappled
 build "$DIR/mapple-usbd" "$HERE/mapple-usbd.c"
 file "$DIR/mapple-usbd"
