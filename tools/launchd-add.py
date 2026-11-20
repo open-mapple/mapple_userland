@@ -21,6 +21,16 @@ persona daemon (tools/mappled/mapple-usbd.c), on top of a plist that already has
 """
 import plistlib, sys
 
+
+def check(job):
+    """Refuse a job launchd would never start: one running as another user with its stdio on /dev/console, which that
+    user cannot open (iOS 18's launchd then never spawns it, at boot or on demand)."""
+    user = job.get('UserName', 'root')
+    if user != 'root' and '/dev/console' in (job.get('StandardErrorPath'), job.get('StandardOutPath')):
+        raise ValueError('%s: runs as %s with its output on /dev/console: launchd never starts it' % (job['Label'], user))
+    return job
+
+
 def main():
     if len(sys.argv) < 3:
         sys.exit(__doc__)
@@ -32,7 +42,7 @@ def main():
     daemons = plist['LaunchDaemons']
     for key in [k for k, job in daemons.items() if job.get('Label') == LABEL]:
         del daemons[key]
-    daemons['/System/Library/LaunchDaemons/%s.plist' % LABEL] = {
+    daemons['/System/Library/LaunchDaemons/%s.plist' % LABEL] = check({
         'Label': LABEL,
         'Program': program,
         'ProgramArguments': [program],
@@ -44,7 +54,7 @@ def main():
         # above backboardd (170) and SpringBoard (160) on the D22's jetsam bands: the link's helper outlives the UI
         'JetsamProperties': {'JetsamPriority': 180, 'JetsamMemoryLimit': -1},
         'EnablePressuredExit': False,
-    }
+    })
     with open(dst, 'wb') as f:
         plistlib.dump(plist, f, fmt=plistlib.FMT_BINARY)
     with open(dst, 'rb') as f:
