@@ -8,6 +8,7 @@
  */
 #import <Foundation/Foundation.h>
 #include <dlfcn.h>
+#include <notify.h>
 #include <objc/message.h>
 #include <objc/runtime.h>
 #include <stdio.h>
@@ -16,6 +17,8 @@ int proc_name(int pid, void *buffer, uint32_t buffersize);     /* libproc, not i
 
 #define NANOREGISTRY "/System/Library/PrivateFrameworks/NanoRegistry.framework/NanoRegistry"
 #define TOKEN 1ULL
+/* its state is the registry's update counter; a client whose last token differs fetches the registry again */
+#define DEVICES_COUNTER "com.apple.nanoregistry.NRDevicesUpdateCounterNotifyNotification"
 
 static void
 say(NSString *line)
@@ -132,6 +135,11 @@ main(void)
 		}
 		if ((l = serve(@"com.apple.nanoregistry.termsacknowledgementregistry", "NRTermsAcknowledgementRegistry")) != nil) {
 			[listeners addObject:l];
+		}
+		int counter;
+		if (notify_register_check(DEVICES_COUNTER, &counter) != NOTIFY_STATUS_OK ||
+		    notify_set_state(counter, TOKEN) != NOTIFY_STATUS_OK || notify_post(DEVICES_COUNTER) != NOTIFY_STATUS_OK) {
+			say(@"the update counter's notify state not set: clients will keep fetching");
 		}
 		say([NSString stringWithFormat:@"up, %lu of 3 services", (unsigned long)listeners.count]);
 		[[NSRunLoop mainRunLoop] run];
