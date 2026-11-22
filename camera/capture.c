@@ -13,6 +13,10 @@
  * portrait filters are not prewarmed, there is no video stabilization, a photograph is one frame (no SIS bracket),
  * and its noise reduction is passed by. Each method is replaced only if it is still the code of iOS 18.7 22H374
  * (its unslid address below); otherwise it is left alone and said in the log.
+ *
+ * Recordings: there is no hardware encoder here, so the H.264 encoder of h264_encoder.c (OpenH264) is registered
+ * with this process's VideoToolbox. Encodes run in the process that asks only because root-tweaks turns CoreMedia's
+ * SeparateCodecProcess_Encode off; with it on, videocodecd would run them and never see this encoder.
  */
 #include <CoreFoundation/CoreFoundation.h>
 #include <CoreMedia/CoreMedia.h>
@@ -29,6 +33,7 @@
 void redwood_camera_say(const char *format, ...) __attribute__((format(printf, 1, 2)));
 #define say redwood_camera_say
 extern OSStatus mapple_capture_device_create(CFAllocatorRef allocator, CFDictionaryRef options, void **out);
+extern bool redwood_h264_register(void);
 
 static uintptr_t slide;
 
@@ -132,6 +137,7 @@ capture_start(void)
 	for (size_t i = 0; i < sizeof(replacements) / sizeof(replacements[0]); i++) {
 		replace(&replacements[i]);
 	}
+	(void)redwood_h264_register();
 	vendor = ((id (*)(Class, SEL, void *))objc_msgSend)(vendor_class, shared, (void *)mapple_capture_device_create);
 	Ivar iv = class_getInstanceVariable(vendor_class, "_defaultDeviceCreateFunction");
 	void *create = vendor != nil && iv != NULL ? *(void **)((char *)(void *)vendor + ivar_getOffset(iv)) : NULL;
