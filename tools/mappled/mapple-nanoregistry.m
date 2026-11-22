@@ -89,6 +89,12 @@ caller(void)
 		[inv getArgument:&block atIndex:4];
 		((void (^)(id, NSDictionary *, BOOL, unsigned long long))block)(nil, @{}, YES, TOKEN);
 		say([NSString stringWithFormat:@"%@ asked %@ answered: no change", caller(), NSStringFromSelector(sel)]);
+	} else if (sel == NSSelectorFromString(@"xpcLongForInternalPreference:withBlock:")) {
+		/* (the preference is set, its value): none set. Unanswered, callservicesd's RegistryCrux.refresh waits for good
+		 * and every incoming call's report behind it */
+		[inv getArgument:&block atIndex:3];
+		((void (^)(BOOL, long long))block)(NO, 0);
+		say([NSString stringWithFormat:@"%@ asked %@ answered: not set", caller(), NSStringFromSelector(sel)]);
 	} else {
 		say([NSString stringWithFormat:@"%@ asked %@ not answered", caller(), NSStringFromSelector(sel)]);
 	}
