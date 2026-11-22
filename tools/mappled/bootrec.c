@@ -31,7 +31,8 @@
 #define DEV             "VBOOTREC_DEV"
 #define BLOCK           4096
 #define TAIL_BLOCKS     256
-#define LINE            608
+#define LINE            1024    /* record version 2 (xnu-11215's boot_args); version 1 (xnu-8796) has 608 */
+#define LINE_1          608
 
 struct rec {
 	char magic[8];
@@ -40,7 +41,12 @@ struct rec {
 	uint8_t reserved[24];
 	char cmdline[LINE];
 };
-_Static_assert(sizeof(struct rec) == 672, "MAPPLEBR layout (shim/bootrec.h)");
+_Static_assert(sizeof(struct rec) == 1088, "MAPPLEBR layout (shim/bootrec.h)");
+
+static unsigned line_max(uint32_t version)
+{
+	return version == 1 ? LINE_1 : LINE;
+}
 
 static uint64_t fnv(const char *s)
 {
@@ -176,8 +182,9 @@ static int cmd_text(void)
 		strcpy(src, "?");
 	int magic = !memcmp(r.magic, "MAPPLEBR", 8);
 	char line[LINE + 1];
-	memcpy(line, r.cmdline, LINE);
-	line[LINE] = 0;
+	unsigned max = magic ? line_max(r.version) : LINE;
+	memcpy(line, r.cmdline, max);
+	line[max] = 0;
 	printf("# MAPPLEBR record (last MiB of userdata, kern.mapple_bootrec): %s\n", magic ? "present" : "empty (no magic)");
 	(void)off;
 	printf("# kern.mapple_nextbootargs_src: %s\n", src);
@@ -188,7 +195,7 @@ static int cmd_text(void)
 	printf("# Save to write. line_hash is recomputed, seq goes up by one. base_hash=payload = the line above;\n");
 	printf("# flags=0 (or an empty cmdline) disables the record. Lines starting with # are ignored.\n");
 	printf("magic=%.8s\n", magic ? r.magic : "MAPPLEBR");
-	printf("version=%u\n", magic ? r.version : 1);
+	printf("version=%u\n", magic ? r.version : 2);
 	printf("flags=%u\n", magic ? r.flags : 0);
 	printf("seq=%llu\n", (unsigned long long)(magic ? r.seq : 0));
 	if (magic && r.base_hash != fnv(payload))
@@ -241,7 +248,7 @@ static int cmd_put_text(const char *path)
 	memcpy(&prev, old, sizeof(prev));
 	memset(&r, 0, sizeof(r));
 	memcpy(r.magic, "MAPPLEBR", 8);
-	r.version = 1;
+	r.version = 2;
 	int have_base = 0, base_payload = 1, have_seq = 0;
 	char buf[2048];
 	while (fgets(buf, sizeof(buf), f)) {
@@ -291,6 +298,11 @@ static int cmd_put_text(const char *path)
 		if (sysctlbyname("kern.mapple_nextbootargs_orig", payload, &len, NULL, 0))
 			return fail("kern.mapple_nextbootargs_orig (base_hash=payload)");
 		r.base_hash = fnv(payload);
+	}
+	if (strnlen(r.cmdline, LINE) >= line_max(r.version)) {
+		printf("bootrec: cmdline of %zu bytes (max %u for version %u)\n", strnlen(r.cmdline, LINE),
+		    line_max(r.version) - 1, r.version);
+		return 1;
 	}
 	if (!r.cmdline[0])
 		r.flags &= ~1u;
