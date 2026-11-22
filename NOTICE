@@ -2,6 +2,12 @@ Open Mapple: programs that run on the phone.
 
 tools/mappled/: from ios-viva (github.com/Nik300/ios-viva). MIT, Copyright (c) 2026 dipa-studio (LICENSE).
 
+audio/: from HakiOS (github.com/oosexgang/hakios-xnu-kernel). MIT, Copyright (c) 2025-2026 the HakiOS authors
+(the licence below). Each file, with the upstream path and the upstream commit it came from:
+  audio/audio_plugin.c: userland/src/audio_plugin.c, commit 45df619a
+  audio/audio_plugin.plist: userland/src/audio_plugin.plist, commit 1eeb5a33
+  audio/mapple_audio.h: userland/src/hakios.audio.h, commit 45df619a
+
 camera/: camera_device.c, camera_isp.c, camera_isp.h, redwood_camera.h and h264_encoder.c from Jesvi-iOS
 (github.com/jesvi-eulah/Jesvi-iOS, commit 1b41d5b; Jesvi Jonathan, with vcvkk and shimoku74):
 
