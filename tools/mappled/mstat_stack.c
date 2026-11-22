@@ -26,6 +26,7 @@ int stackshot_config_dealloc(stackshot_config_t *config);
 #define SS_GET_DQ                   0x1
 #define SS_SAVE_LOADINFO            0x2
 #define SS_KCDATA_FORMAT            0x10000
+#define SS_ENABLE_BT_FAULTING       0x20000     /* paged-out user stacks faulted in, or they end after one frame */
 #define SS_COLLECT_SHAREDCACHE_LAYOUT 0x80000
 #define SS_NO_IO_STATS              0x800000
 #define SS_THREAD_WAITINFO          0x1000000
@@ -671,7 +672,7 @@ mstat_stack(int pid, unsigned count)
 			return 1;
 		}
 		stackshot_config_set_pid(c, pid);
-		stackshot_config_set_flags(c, SS_KCDATA_FORMAT | SS_GET_DQ | SS_SAVE_LOADINFO | SS_THREAD_WAITINFO |
+		stackshot_config_set_flags(c, SS_KCDATA_FORMAT | SS_GET_DQ | SS_SAVE_LOADINFO | SS_THREAD_WAITINFO | SS_ENABLE_BT_FAULTING |
 		    SS_COLLECT_SHAREDCACHE_LAYOUT | SS_NO_IO_STATS);
 		int err = stackshot_capture_with_config(c);
 		printf("stack %u of %u\n", i + 1, count);
