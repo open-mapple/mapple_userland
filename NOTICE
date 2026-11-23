@@ -8,6 +8,9 @@ audio/: from HakiOS (github.com/oosexgang/hakios-xnu-kernel). MIT, Copyright (c)
   audio/audio_plugin.plist: userland/src/audio_plugin.plist, commit 1eeb5a33
   audio/mapple_audio.h: userland/src/hakios.audio.h, commit 45df619a
 
+bluetool/: after bluetool_serves in xnu-kernel-mtk-helio (github.com/oosexgang/xnu-kernel-mtk-helio, commit 5f2b69b,
+wryzzew). MIT, Copyright (c) 2026 the hakios-arm64e-renoir contributors.
+
 camera/: camera_device.c, camera_isp.c, camera_isp.h, redwood_camera.h and h264_encoder.c from Jesvi-iOS
 (github.com/jesvi-eulah/Jesvi-iOS, commit 1b41d5b; Jesvi Jonathan, with vcvkk and shimoku74):
 
