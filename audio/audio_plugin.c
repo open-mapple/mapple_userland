@@ -61,6 +61,7 @@
 #include <math.h>
 #include <sys/ioctl.h>
 #include <mach/mach_time.h>
+#include <os/log.h>
 #include <pthread.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -252,6 +253,12 @@ static AudioServerPlugInHostRef host;
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static int sink = -1;                   /* /dev/mapple-audio */
 static Float64 ticks_per_frame;
+/* the speaker's I/O cycles in the last second: how many, their frames, and the output sample times the HAL skipped */
+static struct {
+	UInt64 start, frames, skipped;
+	Float64 next;
+	UInt32 cycles, jumps, size;
+} cycles;
 static UInt64 written, refused;         /* frames since the speaker's I/O started */
 static Boolean inactive[OBJECT_LAST + 1];       /* streams the HAL has switched off */
 static Float32 volume = 1.0f;           /* the speaker's volume control, 0 to 1 (Darwin sets it once it routes there) */
@@ -263,15 +270,11 @@ say(const char *format, ...)
 {
 	char line[256];
 	va_list ap;
-	int n;
 
 	va_start(ap, format);
-	n = vsnprintf(line, sizeof(line), format, ap);
+	vsnprintf(line, sizeof(line), format, ap);
 	va_end(ap);
-	if (n > (int)sizeof(line) - 1) {
-		n = sizeof(line) - 1;
-	}
-	write(2, line, (size_t)n);
+	os_log(OS_LOG_DEFAULT, "%{public}s", line);     /* audiomxd's stderr goes nowhere */
 }
 
 /* The volume control's scale: a straight line of decibels over VOLUME_RANGE_DB. */
@@ -958,6 +961,7 @@ start_io(__unused AudioServerPlugInDriverRef driver, AudioObjectID object, __unu
 		d->periods = 0;
 		if (d->output != 0 && d->object != OBJECT_CODEC) {
 			written = refused = 0;
+			cycles.start = 0;
 			say("mapple: audio: playing\n");
 		}
 		if (d->object == OBJECT_CODEC) {
@@ -1124,9 +1128,35 @@ receiver_write(const int16_t *samples, UInt32 frames)
 	}
 }
 
+static void
+count_cycle(const AudioServerPlugInIOCycleInfo *cycle, UInt32 frames)
+{
+	UInt64 now = mach_absolute_time();
+	Float64 at = cycle->mOutputTime.mSampleTime;
+
+	if (cycles.start == 0) {
+		cycles.start = now;
+	} else if (at > cycles.next + 0.5) {
+		cycles.jumps++;
+		cycles.skipped += (UInt64)(at - cycles.next + 0.5);
+	}
+	cycles.next = at + frames;
+	cycles.cycles++;
+	cycles.frames += frames;
+	cycles.size = frames;
+	if ((Float64)(now - cycles.start) >= ticks_per_frame * MAPPLE_AUDIO_RATE) {
+		say("mapple: audio: %llu ms: %u cycles of %u frames, %llu frames, %llu skipped in %u jumps\n",
+		    (UInt64)((Float64)(now - cycles.start) / ticks_per_frame * 1000 / MAPPLE_AUDIO_RATE), cycles.cycles,
+		    cycles.size, cycles.frames, cycles.skipped, cycles.jumps);
+		cycles.start = now;
+		cycles.cycles = cycles.jumps = 0;
+		cycles.frames = cycles.skipped = 0;
+	}
+}
+
 static OSStatus
 do_io_operation(__unused AudioServerPlugInDriverRef driver, __unused AudioObjectID object, AudioObjectID stream,
-    __unused UInt32 client, UInt32 operation, UInt32 frames, __unused const AudioServerPlugInIOCycleInfo *cycle, void *buffer,
+    __unused UInt32 client, UInt32 operation, UInt32 frames, const AudioServerPlugInIOCycleInfo *cycle, void *buffer,
     __unused void *secondary)
 {
 	const struct device *d = device_of(stream);
@@ -1144,6 +1174,7 @@ do_io_operation(__unused AudioServerPlugInDriverRef driver, __unused AudioObject
 	} else if (operation == kAudioServerPlugInIOOperationWriteMix && stream == OBJECT_CODEC_OUTPUT) {
 		receiver_write(buffer, frames);
 	} else if (operation == kAudioServerPlugInIOOperationWriteMix && stream == d->output) {
+		count_cycle(cycle, frames);
 		/* the kernel takes it all or leaves it: this thread must not wait */
 		if (sound_in(buffer, (size_t)frames * MAPPLE_AUDIO_CHANNELS)) {
 			route_to(MAPPLE_AUDIO_ROUTE_SPEAKER);
