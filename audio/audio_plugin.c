@@ -171,6 +171,7 @@ enum {
 	kAudioDevicePropertyPreferredChannelsForStereo = 'dch2', kAudioDevicePropertyZeroTimeStampPeriod = 'ring',
 	kAudioDevicePropertyBufferFrameSize = 'fsiz', kAudioDevicePropertyBufferFrameSizeRange = 'fsz#',
 	kAudioDevicePropertyDataSources = 'ssc#', kAudioDevicePropertyDataSource = 'ssrc',
+	kAudioDevicePropertyClockAlgorithm = 'clok', kAudioDeviceClockAlgorithmRaw = 'raww',
 	kAudioSelectorControlClassID = 'slct', kAudioDataSourceControlClassID = 'dsrc',
 	kAudioSelectorControlPropertyCurrentItem = 'scci', kAudioSelectorControlPropertyAvailableItems = 'scai',
 	kAudioSelectorControlPropertyItemName = 'scin', kAudioSelectorControlPropertyItemKind = 'clkk',
@@ -265,10 +266,14 @@ static struct {
 	UInt64 start, frames, skipped, failed, short_writes;
 	Float64 next;
 	UInt32 cycles, jumps, size;
+	Float64 master_tpf, device_tpf;  /* the host ticks per frame the HAL uses, from the last cycle */
 } cycles;
 /* boot-args: the outputs' lead in frames (0: none, as before; else also 512 frames of latency and of I/O buffer), and
  * the Codec input's data source answered as a device property */
 static UInt32 safety, mic_src;
+/* mp_audio_rawclock=1: the HAL takes our zero time stamps as they are. Its own filter starts from 500 host ticks a
+ * frame (a 24 MHz clock; ours is 13 MHz, 270.83) and falls back there, skipping about a third of the frames. */
+static UInt32 raw_clock;
 
 static void say_cycles(void);
 static UInt64 written, refused;         /* frames since the speaker's I/O started */
@@ -388,12 +393,16 @@ initialize(__unused AudioServerPlugInDriverRef driver, AudioServerPlugInHostRef 
 				safety = (UInt32)strtoul(at + strlen("mp_audio_safety="), NULL, 10);
 				safety = safety > TIMESTAMP_PERIOD / 2 ? TIMESTAMP_PERIOD / 2 : safety;
 			}
+			if ((at = strstr(args, "mp_audio_rawclock=")) != NULL) {
+				raw_clock = (UInt32)strtoul(at + strlen("mp_audio_rawclock="), NULL, 10);
+			}
 			if ((at = strstr(args, "mp_audio_mic_src=")) != NULL) {
 				mic_src = (UInt32)strtoul(at + strlen("mp_audio_mic_src="), NULL, 10);
 			}
 		}
-		say("mapple: audio: timebase %u/%u, outputs' lead %u frames (mp_audio_safety), Codec data source %s (mp_audio_mic_src)\n",
-		    timebase.numer, timebase.denom, safety, mic_src ? "answered" : "not answered");
+		say("mapple: audio: timebase %u/%u, outputs' lead %u frames (mp_audio_safety), clock %s (mp_audio_rawclock), "
+		    "Codec data source %s (mp_audio_mic_src)\n", timebase.numer, timebase.denom, safety,
+		    raw_clock ? "raw" : "the HAL's filter", mic_src ? "answered" : "not answered");
 	}
 	{
 		dispatch_source_t t = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
@@ -642,6 +651,11 @@ property(AudioObjectID object, const AudioObjectPropertyAddress *address, UInt32
 		case kAudioDevicePropertyDataSource:
 			if (mic_src && d->object == OBJECT_CODEC && scope == kAudioObjectPropertyScopeInput) {
 				WORD(MIC_SOURCE);
+			}
+			break;
+		case kAudioDevicePropertyClockAlgorithm:
+			if (raw_clock) {
+				WORD(kAudioDeviceClockAlgorithmRaw);
 			}
 			break;
 		case kAudioDevicePropertyClockDomain:
@@ -1199,6 +1213,8 @@ count_cycle(const AudioServerPlugInIOCycleInfo *cycle, UInt32 frames)
 	cycles.cycles++;
 	cycles.frames += frames;
 	cycles.size = frames;
+	cycles.master_tpf = cycle->mMasterHostTicksPerFrame;
+	cycles.device_tpf = cycle->mDeviceHostTicksPerFrame;
 }
 
 /* once a second, from the timer (never the I/O thread); a cycle counted while this reads may land in either second */
@@ -1211,8 +1227,9 @@ say_cycles(void)
 		return;
 	}
 	say("mapple: audio: %llu ms: %u cycles of %u frames, %llu frames, %llu skipped in %u jumps, %llu writes failed, "
-	    "%llu short\n", (UInt64)((Float64)(now - start) / ticks_per_frame * 1000 / MAPPLE_AUDIO_RATE), cycles.cycles,
-	    cycles.size, cycles.frames, cycles.skipped, cycles.jumps, cycles.failed, cycles.short_writes);
+	    "%llu short; host ticks a frame %.2f (HAL: master %.2f, device %.2f)\n", (UInt64)((Float64)(now - start) / ticks_per_frame * 1000 / MAPPLE_AUDIO_RATE), cycles.cycles,
+	    cycles.size, cycles.frames, cycles.skipped, cycles.jumps, cycles.failed, cycles.short_writes,
+	    ticks_per_frame, cycles.master_tpf, cycles.device_tpf);
 	cycles.start = now;
 	cycles.cycles = cycles.jumps = 0;
 	cycles.frames = cycles.skipped = cycles.failed = cycles.short_writes = 0;
