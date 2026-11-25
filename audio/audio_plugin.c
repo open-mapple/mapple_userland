@@ -60,6 +60,7 @@
 #include <fcntl.h>
 #include <math.h>
 #include <sys/ioctl.h>
+#include <dispatch/dispatch.h>
 #include <mach/mach_time.h>
 #include <os/log.h>
 #include <pthread.h>
@@ -168,6 +169,8 @@ enum {
 	kAudioDevicePropertySafetyOffset = 'saft', kAudioDevicePropertyNominalSampleRate = 'nsrt',
 	kAudioDevicePropertyAvailableNominalSampleRates = 'nsr#', kAudioDevicePropertyIsHidden = 'hidn',
 	kAudioDevicePropertyPreferredChannelsForStereo = 'dch2', kAudioDevicePropertyZeroTimeStampPeriod = 'ring',
+	kAudioDevicePropertyBufferFrameSize = 'fsiz', kAudioDevicePropertyBufferFrameSizeRange = 'fsz#',
+	kAudioDevicePropertyDataSources = 'ssc#', kAudioDevicePropertyDataSource = 'ssrc',
 	kAudioSelectorControlClassID = 'slct', kAudioDataSourceControlClassID = 'dsrc',
 	kAudioSelectorControlPropertyCurrentItem = 'scci', kAudioSelectorControlPropertyAvailableItems = 'scai',
 	kAudioSelectorControlPropertyItemName = 'scin', kAudioSelectorControlPropertyItemKind = 'clkk',
@@ -255,13 +258,19 @@ static AudioServerPlugInHostRef host;
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static int sink = -1;                   /* /dev/mapple-audio */
 static Float64 ticks_per_frame;
-static UInt32 safety;   /* frames of lead the outputs ask of the HAL: the boot-arg mp_audio_safety, 0 without it */
-/* the speaker's I/O cycles in the last second: how many, their frames, and the output sample times the HAL skipped */
+static mach_timebase_info_data_t timebase;
+/* the speaker's I/O cycles since the last once-a-second line: how many, their frames, the output sample times the HAL
+ * skipped, and the writes to the kernel that failed or fell short; counted in the I/O thread, said from a timer */
 static struct {
-	UInt64 start, frames, skipped;
+	UInt64 start, frames, skipped, failed, short_writes;
 	Float64 next;
 	UInt32 cycles, jumps, size;
 } cycles;
+/* boot-args: the outputs' lead in frames (0: none, as before; else also 512 frames of latency and of I/O buffer), and
+ * the Codec input's data source answered as a device property */
+static UInt32 safety, mic_src;
+
+static void say_cycles(void);
 static UInt64 written, refused;         /* frames since the speaker's I/O started */
 static Boolean inactive[OBJECT_LAST + 1];       /* streams the HAL has switched off */
 static Float32 volume = 1.0f;           /* the speaker's volume control, 0 to 1 (Darwin sets it once it routes there) */
@@ -366,8 +375,6 @@ release(__unused void *driver)
 static OSStatus
 initialize(__unused AudioServerPlugInDriverRef driver, AudioServerPlugInHostRef the_host)
 {
-	mach_timebase_info_data_t timebase;
-
 	host = the_host;
 	mach_timebase_info(&timebase);
 	ticks_per_frame = 1e9 * timebase.denom / timebase.numer / MAPPLE_AUDIO_RATE;
@@ -376,11 +383,24 @@ initialize(__unused AudioServerPlugInDriverRef driver, AudioServerPlugInHostRef 
 		size_t size = sizeof(args) - 1;
 		const char *at;
 
-		if (sysctlbyname("kern.bootargs", args, &size, NULL, 0) == 0 && (at = strstr(args, "mp_audio_safety=")) != NULL) {
-			safety = (UInt32)strtoul(at + strlen("mp_audio_safety="), NULL, 10);
-			safety = safety > TIMESTAMP_PERIOD / 2 ? TIMESTAMP_PERIOD / 2 : safety;
-			say("mapple: audio: outputs ask for %u frames of lead (mp_audio_safety)\n", safety);
+		if (sysctlbyname("kern.bootargs", args, &size, NULL, 0) == 0) {
+			if ((at = strstr(args, "mp_audio_safety=")) != NULL) {
+				safety = (UInt32)strtoul(at + strlen("mp_audio_safety="), NULL, 10);
+				safety = safety > TIMESTAMP_PERIOD / 2 ? TIMESTAMP_PERIOD / 2 : safety;
+			}
+			if ((at = strstr(args, "mp_audio_mic_src=")) != NULL) {
+				mic_src = (UInt32)strtoul(at + strlen("mp_audio_mic_src="), NULL, 10);
+			}
 		}
+		say("mapple: audio: timebase %u/%u, outputs' lead %u frames (mp_audio_safety), Codec data source %s (mp_audio_mic_src)\n",
+		    timebase.numer, timebase.denom, safety, mic_src ? "answered" : "not answered");
+	}
+	{
+		dispatch_source_t t = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
+
+		dispatch_source_set_timer(t, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), NSEC_PER_SEC, NSEC_PER_SEC / 10);
+		dispatch_source_set_event_handler(t, ^{ say_cycles(); });
+		dispatch_resume(t);
 	}
 	sink = open(MAPPLE_AUDIO_DEVICE, O_WRONLY);
 	say("mapple: audio: the speaker is with the HAL (%s: %s)\n", MAPPLE_AUDIO_DEVICE, sink < 0 ? strerror(errno) : "open");
@@ -600,9 +620,29 @@ property(AudioObjectID object, const AudioObjectPropertyAddress *address, UInt32
 		case kAudioDevicePropertyRelatedDevices:
 			WORD(d->object);
 			break;
-		case kAudioDevicePropertyLatency:
 		case kAudioDevicePropertySafetyOffset:
 			WORD(scope == kAudioObjectPropertyScopeOutput ? safety : 0);
+			break;
+		case kAudioDevicePropertyLatency:
+			WORD(scope == kAudioObjectPropertyScopeOutput && safety ? 512 : 0);
+			break;
+		case kAudioDevicePropertyBufferFrameSize:
+			if (safety && d->output != 0) {
+				WORD(512);
+			}
+			break;
+		case kAudioDevicePropertyBufferFrameSizeRange:
+			if (safety && d->output != 0) {
+				v.u.range.mMinimum = 256;
+				v.u.range.mMaximum = 2048;
+				v.size = sizeof(AudioValueRange);
+			}
+			break;
+		case kAudioDevicePropertyDataSources:
+		case kAudioDevicePropertyDataSource:
+			if (mic_src && d->object == OBJECT_CODEC && scope == kAudioObjectPropertyScopeInput) {
+				WORD(MIC_SOURCE);
+			}
 			break;
 		case kAudioDevicePropertyClockDomain:
 		case kAudioDevicePropertyIsHidden:
@@ -1014,7 +1054,6 @@ static OSStatus
 get_zero_time_stamp(__unused AudioServerPlugInDriverRef driver, AudioObjectID object, __unused UInt32 client,
     Float64 *sample_time, UInt64 *host_time, UInt64 *seed)
 {
-	Float64 ticks_per_period = ticks_per_frame * TIMESTAMP_PERIOD;
 	UInt64 now = mach_absolute_time();
 	struct device *d = device_of(object);
 
@@ -1022,11 +1061,12 @@ get_zero_time_stamp(__unused AudioServerPlugInDriverRef driver, AudioObjectID ob
 		return kAudioHardwareBadObjectError;
 	}
 	pthread_mutex_lock(&lock);
-	while (now >= d->anchor + (UInt64)((Float64)(d->periods + 1) * ticks_per_period)) {
-		d->periods++;
-	}
+	/* whole periods, exactly: ticks = frames * 1e9 * denom / (rate * numer), rounded down so it is never ahead of now */
+	d->periods = (UInt64)((__uint128_t)(now - d->anchor) * MAPPLE_AUDIO_RATE * timebase.numer /
+	    ((__uint128_t)TIMESTAMP_PERIOD * NSEC_PER_SEC * timebase.denom));
 	*sample_time = (Float64)d->periods * TIMESTAMP_PERIOD;
-	*host_time = d->anchor + (UInt64)((Float64)d->periods * ticks_per_period);
+	*host_time = d->anchor + (UInt64)((__uint128_t)d->periods * TIMESTAMP_PERIOD * NSEC_PER_SEC * timebase.denom /
+	    ((__uint128_t)MAPPLE_AUDIO_RATE * timebase.numer));
 	*seed = 1;
 	pthread_mutex_unlock(&lock);
 	return 0;
@@ -1147,11 +1187,10 @@ receiver_write(const int16_t *samples, UInt32 frames)
 static void
 count_cycle(const AudioServerPlugInIOCycleInfo *cycle, UInt32 frames)
 {
-	UInt64 now = mach_absolute_time();
 	Float64 at = cycle->mOutputTime.mSampleTime;
 
 	if (cycles.start == 0) {
-		cycles.start = now;
+		cycles.start = mach_absolute_time();
 	} else if (at > cycles.next + 0.5) {
 		cycles.jumps++;
 		cycles.skipped += (UInt64)(at - cycles.next + 0.5);
@@ -1160,14 +1199,23 @@ count_cycle(const AudioServerPlugInIOCycleInfo *cycle, UInt32 frames)
 	cycles.cycles++;
 	cycles.frames += frames;
 	cycles.size = frames;
-	if ((Float64)(now - cycles.start) >= ticks_per_frame * MAPPLE_AUDIO_RATE) {
-		say("mapple: audio: %llu ms: %u cycles of %u frames, %llu frames, %llu skipped in %u jumps\n",
-		    (UInt64)((Float64)(now - cycles.start) / ticks_per_frame * 1000 / MAPPLE_AUDIO_RATE), cycles.cycles,
-		    cycles.size, cycles.frames, cycles.skipped, cycles.jumps);
-		cycles.start = now;
-		cycles.cycles = cycles.jumps = 0;
-		cycles.frames = cycles.skipped = 0;
+}
+
+/* once a second, from the timer (never the I/O thread); a cycle counted while this reads may land in either second */
+static void
+say_cycles(void)
+{
+	UInt64 now = mach_absolute_time(), start = cycles.start;
+
+	if (start == 0 || cycles.cycles == 0) {
+		return;
 	}
+	say("mapple: audio: %llu ms: %u cycles of %u frames, %llu frames, %llu skipped in %u jumps, %llu writes failed, "
+	    "%llu short\n", (UInt64)((Float64)(now - start) / ticks_per_frame * 1000 / MAPPLE_AUDIO_RATE), cycles.cycles,
+	    cycles.size, cycles.frames, cycles.skipped, cycles.jumps, cycles.failed, cycles.short_writes);
+	cycles.start = now;
+	cycles.cycles = cycles.jumps = 0;
+	cycles.frames = cycles.skipped = cycles.failed = cycles.short_writes = 0;
 }
 
 static OSStatus
@@ -1195,8 +1243,14 @@ do_io_operation(__unused AudioServerPlugInDriverRef driver, __unused AudioObject
 		if (sound_in(buffer, (size_t)frames * MAPPLE_AUDIO_CHANNELS)) {
 			route_to(MAPPLE_AUDIO_ROUTE_SPEAKER);
 		}
-		if (route != MAPPLE_AUDIO_ROUTE_SPEAKER || sink < 0 || write(sink, buffer, (size_t)frames * MAPPLE_AUDIO_FRAME) < 0) {
+		ssize_t n = route == MAPPLE_AUDIO_ROUTE_SPEAKER && sink >= 0 ? write(sink, buffer, (size_t)frames * MAPPLE_AUDIO_FRAME) : -1;
+
+		if (n < 0) {
 			refused += frames;
+			cycles.failed += route == MAPPLE_AUDIO_ROUTE_SPEAKER && sink >= 0;
+		} else if ((size_t)n < (size_t)frames * MAPPLE_AUDIO_FRAME) {
+			refused += frames - (UInt32)((size_t)n / MAPPLE_AUDIO_FRAME);
+			cycles.short_writes++;
 		}
 		written += frames;
 	}

@@ -89,6 +89,17 @@ main(void)
 		CHECK(!(*d)->HasProperty(d, OBJECT_SPEAKER, 0, &a));
 	}
 
+	/* the clock: whole periods since the anchor, the host time of the last one never ahead of now */
+	{
+		Float64 sample;
+		UInt64 at, seed, period = (UInt64)((__uint128_t)TIMESTAMP_PERIOD * NSEC_PER_SEC * timebase.denom /
+		    ((__uint128_t)MAPPLE_AUDIO_RATE * timebase.numer));
+
+		devices[0].anchor = mach_absolute_time() - 3 * period - period / 2;
+		CHECK((*d)->GetZeroTimeStamp(d, OBJECT_SPEAKER, 0, &sample, &at, &seed) == 0);
+		CHECK(sample == 3 * TIMESTAMP_PERIOD && at <= mach_absolute_time() && at - devices[0].anchor - 3 * period <= 1);
+	}
+
 	/* the volume: 48 dB in a straight line of decibels; what the kernel gets never goes past its range; NaN is silence */
 	CHECK(below_for(1) == 0 && below_for(0.5f) == 192 && below_for(0) == 384);
 	CHECK(set_volume(d, kAudioLevelControlPropertyScalarValue, 0.5f) == 0.5f);
