@@ -66,6 +66,8 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
+#include <stdlib.h>
+#include <sys/sysctl.h>
 #include <unistd.h>
 
 #include "mapple_audio.h"
@@ -253,6 +255,7 @@ static AudioServerPlugInHostRef host;
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static int sink = -1;                   /* /dev/mapple-audio */
 static Float64 ticks_per_frame;
+static UInt32 safety;   /* frames of lead the outputs ask of the HAL: the boot-arg mp_audio_safety, 0 without it */
 /* the speaker's I/O cycles in the last second: how many, their frames, and the output sample times the HAL skipped */
 static struct {
 	UInt64 start, frames, skipped;
@@ -368,6 +371,17 @@ initialize(__unused AudioServerPlugInDriverRef driver, AudioServerPlugInHostRef 
 	host = the_host;
 	mach_timebase_info(&timebase);
 	ticks_per_frame = 1e9 * timebase.denom / timebase.numer / MAPPLE_AUDIO_RATE;
+	{
+		char args[1024] = "";
+		size_t size = sizeof(args) - 1;
+		const char *at;
+
+		if (sysctlbyname("kern.bootargs", args, &size, NULL, 0) == 0 && (at = strstr(args, "mp_audio_safety=")) != NULL) {
+			safety = (UInt32)strtoul(at + strlen("mp_audio_safety="), NULL, 10);
+			safety = safety > TIMESTAMP_PERIOD / 2 ? TIMESTAMP_PERIOD / 2 : safety;
+			say("mapple: audio: outputs ask for %u frames of lead (mp_audio_safety)\n", safety);
+		}
+	}
 	sink = open(MAPPLE_AUDIO_DEVICE, O_WRONLY);
 	say("mapple: audio: the speaker is with the HAL (%s: %s)\n", MAPPLE_AUDIO_DEVICE, sink < 0 ? strerror(errno) : "open");
 	return 0;
@@ -586,9 +600,11 @@ property(AudioObjectID object, const AudioObjectPropertyAddress *address, UInt32
 		case kAudioDevicePropertyRelatedDevices:
 			WORD(d->object);
 			break;
-		case kAudioDevicePropertyClockDomain:
 		case kAudioDevicePropertyLatency:
 		case kAudioDevicePropertySafetyOffset:
+			WORD(scope == kAudioObjectPropertyScopeOutput ? safety : 0);
+			break;
+		case kAudioDevicePropertyClockDomain:
 		case kAudioDevicePropertyIsHidden:
 			WORD(0);
 			break;
