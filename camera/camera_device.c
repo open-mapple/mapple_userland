@@ -414,9 +414,49 @@ struct output {
 	CVPixelBufferRef held[HELD];            /* the pictures given last, kept from the pool (see deliver) */
 	unsigned        held_next;
 	bool            said_pool;
+	uint32_t        width, height;          /* of the pictures given last */
 };
 
 static void let_go(struct output *out);
+
+/* an output's configuration as the graph set it: its pool's pictures, and the configuration's keys */
+static void
+say_config(const struct output *out)
+{
+	CFTypeRef pool = out->config != NULL ? CFDictionaryGetValue(out->config, CFSTR("BufferPool")) : NULL;
+	CFDictionaryRef a = pool != NULL && CFGetTypeID(pool) == CVPixelBufferPoolGetTypeID() ?
+	    CVPixelBufferPoolGetPixelBufferAttributes((CVPixelBufferPoolRef)pool) : NULL;
+	int32_t w = 0, h = 0;
+	char keys[300] = "";
+
+	if (a != NULL) {
+		CFTypeRef v;
+
+		if ((v = CFDictionaryGetValue(a, kCVPixelBufferWidthKey)) != NULL && CFGetTypeID(v) == CFNumberGetTypeID()) {
+			CFNumberGetValue(v, kCFNumberSInt32Type, &w);
+		}
+		if ((v = CFDictionaryGetValue(a, kCVPixelBufferHeightKey)) != NULL && CFGetTypeID(v) == CFNumberGetTypeID()) {
+			CFNumberGetValue(v, kCFNumberSInt32Type, &h);
+		}
+	}
+	if (out->config != NULL) {
+		CFIndex n = CFDictionaryGetCount(out->config);
+		const void **k = calloc((size_t)n + 1, sizeof(void *));
+
+		CFDictionaryGetKeysAndValues(out->config, k, NULL);
+		for (CFIndex i = 0; i < n && k != NULL; i++) {
+			char one[80];
+
+			if (CFGetTypeID(k[i]) == CFStringGetTypeID() && CFStringGetCString(k[i], one, sizeof(one), kCFStringEncodingUTF8)) {
+				strlcat(keys, i ? " " : "", sizeof(keys));
+				strlcat(keys, one, sizeof(keys));
+			}
+		}
+		free(k);
+	}
+	say("stream: %s configured: %s, pool pictures %dx%d; keys: %s", out->name, out->config ? "a configuration" : "none",
+	    (int)w, (int)h, keys);
+}
 
 #define OUTPUTS 3
 static const char *const output_names[OUTPUTS] = { "PrimaryScaler", "SecondaryScaler", "StillImage" };
@@ -715,6 +755,7 @@ stream_set_property(CMBaseObjectRef o, CFStringRef key, CFTypeRef value)
 				}
 				let_go(out);
 				out->config = CFGetTypeID(values[i]) == CFDictionaryGetTypeID() ? CFRetain(values[i]) : NULL;
+				say_config(out);
 			} else if (enabled) {
 				int64_t on = 1;
 
@@ -1018,6 +1059,11 @@ deliver(struct stream *s, struct output *out, const struct isp *isp, const struc
 		}
 		CVPixelBufferRelease(pb);
 		return;
+	}
+	if (width != out->width || height != out->height) {
+		say("%s: pictures of %ux%u now (were %ux%u), zoom %.2f", out->name, width, height, out->width, out->height, isp->zoom);
+		out->width = width;
+		out->height = height;
 	}
 	CVPixelBufferLockBaseAddress(pb, 0);
 
