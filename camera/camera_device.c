@@ -456,6 +456,29 @@ say_config(const struct output *out)
 	}
 	say("stream: %s configured: %s, pool pictures %dx%d; keys: %s", out->name, out->config ? "a configuration" : "none",
 	    (int)w, (int)h, keys);
+	static const char *const asked[] = { "Width", "Height", "CropRect", "VideoScaler_StabilizationEnabled" };
+
+	for (unsigned i = 0; out->config != NULL && i < sizeof(asked) / sizeof(asked[0]); i++) {
+		CFStringRef k = CFStringCreateWithCString(NULL, asked[i], kCFStringEncodingUTF8);
+		CFTypeRef v = CFDictionaryGetValue(out->config, k);
+		CFStringRef d = v != NULL ? CFCopyDescription(v) : NULL;
+		char text[300] = "", *o = text;
+
+		if (d != NULL && CFStringGetCString(d, text, sizeof(text), kCFStringEncodingUTF8)) {
+			/* (a dictionary's description on one line) */
+			for (const char *c = text; *c != '\0'; c++) {
+				if ((*c != ' ' && *c != '\n') || (o > text && o[-1] != ' ')) {
+					*o++ = *c == '\n' ? ' ' : *c;
+				}
+			}
+			*o = '\0';
+			say("stream: %s asks %s = %s", out->name, asked[i], text);
+		}
+		if (d != NULL) {
+			CFRelease(d);
+		}
+		CFRelease(k);
+	}
 }
 
 #define OUTPUTS 3
