@@ -107,6 +107,8 @@ struct isp {
 	bool            asked;
 	uint32_t        max_frame_lines;        /* the longest frame AE may ask for (0: twice the shortest) */
 	struct isp_tuning *tuning;              /* isp_load_tuning()'s, or none */
+	float           ae_target;      /* the green level AE holds, a fraction of white (0: 0.15) */
+	bool            fixed;          /* the moving pictures drawn in integers, the cells' colours worked out first */
 };
 
 void isp_init(struct isp *isp);
@@ -135,6 +137,16 @@ void isp_awb(struct isp *isp, const struct isp_stats *s);
  */
 void isp_render_nv12(const struct isp *isp, const struct redwood_camera_frame *f, const uint8_t *raw, uint8_t *y, size_t y_stride,
     uint8_t *uv, size_t uv_stride, uint32_t width, uint32_t height, uint32_t first_row, uint32_t end_row, bool video_range);
+/*
+ * A smaller NV12 picture of a bigger one (the same proportions), each pixel between the four nearest of the bigger;
+ * rows from first_row to end_row (even).
+ */
+void isp_scale_nv12(const uint8_t *sy, size_t sy_stride, const uint8_t *suv, size_t suv_stride, uint32_t sw, uint32_t sh,
+    uint8_t *y, size_t y_stride, uint8_t *uv, size_t uv_stride, uint32_t width, uint32_t height, uint32_t first_row,
+    uint32_t end_row);
+/* Luma sharpened: each pixel pushed away from its 3x3 neighbourhood's mean by amount/16 of the difference. */
+void isp_sharpen_y(const uint8_t *src, size_t src_stride, uint8_t *y, size_t y_stride, uint32_t width, uint32_t height,
+    uint32_t first_row, uint32_t end_row, int amount);
 void isp_render_bgra(const struct isp *isp, const struct redwood_camera_frame *f, const uint8_t *raw, uint8_t *out, size_t stride,
     uint32_t width, uint32_t height, uint32_t first_row, uint32_t end_row);
 /*

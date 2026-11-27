@@ -344,7 +344,7 @@ isp_ae(struct isp *isp, const struct redwood_camera_frame *f, const struct isp_s
 	 */
 	isp->digital = isp->digital_next;
 	now = (double)f->exposure_lines * f->gain / f->gain_unity * isp->digital;
-	target = 0.15 * WHITE;
+	target = (isp->ae_target > 0 ? isp->ae_target : 0.15) * WHITE;
 	mean = s->mean[1] * isp->digital > 0.5 ? s->mean[1] * isp->digital : 0.5;
 	bright = s->bright * isp->digital;
 	/* (the measured levels are the sensor's: digital gain is applied to the picture only) */
@@ -816,6 +816,148 @@ nv12_pair(const uint8_t *rgb0, const uint8_t *rgb1, uint32_t width, uint8_t *y0,
 	}
 }
 
+/*
+ * A row of cells in the gamma table's steps: lens shading, white balance, the clip and the colour matrix, everything
+ * before the curve, worked out once a cell rather than once a pixel. Kept below 0 and above 4095 where the matrix
+ * takes them there: the curve's clamp comes after the pixels between cells, as in the float drawing.
+ */
+static void
+cell_row_steps(const struct isp *isp, const struct pipe *p, const struct redwood_camera_frame *f, const uint8_t *raw,
+    uint32_t cy, int r, int b, int16_t *o)
+{
+	uint32_t cells_w = f->width / 2, cells_h = f->height / 2;
+	float gains[3] = { 1, 1, 1 }, v_at = cells_h > 1 ? (float)cy / (cells_h - 1) : 0;
+
+	for (uint32_t cx = 0; cx < cells_w; cx++, o += 3) {
+		int v[4], g = 0;
+		float c[3], m[3];
+
+		cell(isp, f, raw, cy, cx, v);
+		for (int j = 0; j < 4; j++) {
+			g += j != r && j != b ? v[j] : 0;
+		}
+		if (isp->lsc.on) {
+			lsc_at(isp, cells_w > 1 ? (float)cx / (cells_w - 1) : 0, v_at, gains);
+		}
+		c[0] = v[r] * gains[0] * p->wb[0];
+		c[1] = g * 0.5f * gains[1] * p->wb[1];
+		c[2] = v[b] * gains[2] * p->wb[2];
+		for (int k = 0; k < 3; k++) {
+			c[k] = c[k] > p->sat ? p->sat : c[k];
+		}
+		for (int k = 0; k < 3; k++) {
+			m[k] = p->identity ? c[k] : p->m[k][0] * c[0] + p->m[k][1] * c[1] + p->m[k][2] * c[2];
+			int i = (int)(m[k] + 0.5f);
+
+			o[k] = (int16_t)(i < -32768 ? -32768 : i > 32767 ? 32767 : i);
+		}
+	}
+}
+
+/*
+ * isp_render_nv12 with isp->fixed, for a picture bigger than its cells: each pixel between the four cells around it
+ * in integers (weights in 1/256ths), then the curve. False where the picture is not bigger (the float drawing does it).
+ */
+static bool
+render_nv12_fixed(const struct isp *isp, const struct redwood_camera_frame *f, const uint8_t *raw, uint8_t *y, size_t y_stride,
+    uint8_t *uv, size_t uv_stride, uint32_t width, uint32_t height, uint32_t first_row, uint32_t end_row, bool video_range)
+{
+	uint32_t x0, y0, cw, ch, cells_w = f->width / 2, cells_h = f->height / 2;
+	int r, b;
+	struct pipe p;
+	static __thread int16_t *rows[2];
+	static __thread uint16_t *xs;
+	static __thread uint32_t rows_cap, xs_cap;
+	int64_t have[2] = { -1, -1 };
+	uint8_t line[2][3 * 8192];
+
+	crop(isp, f, width, height, &x0, &y0, &cw, &ch);
+	if (!(cw < width && ch < height) || width > 8192 || cells_w == 0 || cells_h == 0) {
+		return false;
+	}
+	if (cells_w > rows_cap) {
+		for (int k = 0; k < 2; k++) {
+			free(rows[k]);
+			rows[k] = malloc(sizeof(int16_t) * 3 * cells_w);
+		}
+		rows_cap = cells_w;
+	}
+	if (width > xs_cap) {
+		free(xs);
+		xs = malloc(sizeof(uint16_t) * 3 * width);
+		xs_cap = width;
+	}
+	if (rows[0] == NULL || rows[1] == NULL || xs == NULL) {
+		rows_cap = xs_cap = 0;
+		return false;
+	}
+	cell_places(f->bayer, &r, &b);
+	pipe_init(isp, &p);
+	/* each pixel's two columns of cells and its weight toward the second, in the picture's order (mirrored or not) */
+	for (uint32_t x = 0; x < width; x++) {
+		float fx = x0 + (x + 0.5f) * cw / width - 0.5f, tx;
+		uint32_t cx0 = fx < 0 ? 0 : (uint32_t)fx, at = (isp->turned != isp->mirror) ? width - 1 - x : x;
+
+		cx0 = cx0 > cells_w - 1 ? cells_w - 1 : cx0;
+		tx = fx < (float)cx0 ? 0 : fx - cx0;
+		xs[3 * at] = (uint16_t)cx0;
+		xs[3 * at + 1] = (uint16_t)(cx0 + 1 > cells_w - 1 ? cells_w - 1 : cx0 + 1);
+		xs[3 * at + 2] = (uint16_t)(tx * 256 + 0.5f);
+	}
+	for (uint32_t row = first_row & ~1u; row < end_row && row < height; row += 2) {
+		bool second = row + 1 < height;
+
+		for (int k = 0; k < 2; k++) {
+			uint32_t at = second || k == 0 ? row + k : row;
+			if (isp->turned) {
+				at = height - 1 - at;
+			}
+			float fy = y0 + (at + 0.5f) * ch / height - 0.5f, ty;
+			uint32_t cy0 = fy < 0 ? 0 : (uint32_t)fy, cy1;
+
+			cy0 = cy0 > cells_h - 1 ? cells_h - 1 : cy0;
+			cy1 = cy0 + 1 > cells_h - 1 ? cells_h - 1 : cy0 + 1;
+			ty = fy < (float)cy0 ? 0 : fy - cy0;
+			for (int n = 0; n < 2; n++) {
+				uint32_t want = n ? cy1 : cy0;
+
+				if (have[n] == want) {
+					continue;
+				}
+				if (have[!n] == want) {
+					int16_t *t = rows[n];
+
+					rows[n] = rows[!n];
+					rows[!n] = t;
+					have[!n] = have[n];
+					have[n] = want;
+					continue;
+				}
+				cell_row_steps(isp, &p, f, raw, want, r, b, rows[n]);
+				have[n] = want;
+			}
+			const int16_t *a = rows[0], *c = rows[1];
+			int32_t wy = (int32_t)(ty * 256 + 0.5f);
+			uint8_t *o = line[k];
+
+			for (uint32_t x = 0; x < width; x++, o += 3) {
+				uint32_t i0 = 3u * xs[3 * x], i1 = 3u * xs[3 * x + 1];
+				int32_t wx = xs[3 * x + 2], w00 = (256 - wx) * (256 - wy), w01 = wx * (256 - wy), w10 = (256 - wx) * wy, w11 = wx * wy;
+
+				for (int ch3 = 0; ch3 < 3; ch3++) {
+					int32_t v = a[i0 + ch3] * w00 + a[i1 + ch3] * w01 + c[i0 + ch3] * w10 + c[i1 + ch3] * w11;
+
+					v = (v + 32768) >> 16;
+					o[ch3] = isp->gamma[v < 0 ? 0 : v > 4095 ? 4095 : v];
+				}
+			}
+		}
+		nv12_pair(line[0], line[1], width, y + (size_t)row * y_stride, second ? y + (size_t)(row + 1) * y_stride : NULL,
+		    uv + (size_t)(row / 2) * uv_stride, video_range);
+	}
+	return true;
+}
+
 void
 isp_render_nv12(const struct isp *isp, const struct redwood_camera_frame *f, const uint8_t *raw, uint8_t *y, size_t y_stride,
     uint8_t *uv, size_t uv_stride, uint32_t width, uint32_t height, uint32_t first_row, uint32_t end_row, bool video_range)
@@ -825,6 +967,9 @@ isp_render_nv12(const struct isp *isp, const struct redwood_camera_frame *f, con
 	if (width > 8192) {
 		return;
 	}
+	if (isp->fixed && render_nv12_fixed(isp, f, raw, y, y_stride, uv, uv_stride, width, height, first_row, end_row, video_range)) {
+		return;
+	}
 	for (uint32_t row = first_row & ~1u; row < end_row && row < height; row += 2) {
 		bool second = row + 1 < height;
 
@@ -832,6 +977,76 @@ isp_render_nv12(const struct isp *isp, const struct redwood_camera_frame *f, con
 		render_line(isp, f, raw, width, height, second ? row + 1 : row, line[1]);
 		nv12_pair(line[0], line[1], width, y + (size_t)row * y_stride, second ? y + (size_t)(row + 1) * y_stride : NULL,
 		    uv + (size_t)(row / 2) * uv_stride, video_range);
+	}
+}
+
+/* one plane's row of samples (ch interleaved), each between the four nearest of the source's (16.16 steps) */
+static void
+scale_row(const uint8_t *s0, const uint8_t *s1, int32_t wy, uint32_t sw, uint32_t ch, uint32_t width, uint32_t step, uint8_t *o)
+{
+	uint32_t at = step / 2 > 32768 ? step / 2 - 32768 : 0;
+
+	for (uint32_t x = 0; x < width; x++, at += step, o += ch) {
+		uint32_t x0 = at >> 16, x1 = x0 + 1 < sw ? x0 + 1 : sw - 1;
+		int32_t wx = (at >> 8) & 255;
+
+		x0 = x0 < sw ? x0 : sw - 1;
+		for (uint32_t c = 0; c < ch; c++) {
+			int32_t top = s0[ch * x0 + c] * (256 - wx) + s0[ch * x1 + c] * wx;
+			int32_t bottom = s1[ch * x0 + c] * (256 - wx) + s1[ch * x1 + c] * wx;
+
+			o[c] = (uint8_t)((top * (256 - wy) + bottom * wy + 32768) >> 16);
+		}
+	}
+}
+
+/* row `row' of `height' from a plane of sh rows: its two rows and the weight toward the second */
+static void
+scale_rows(uint32_t row, uint32_t height, uint32_t sh, uint32_t *r0, uint32_t *r1, int32_t *wy)
+{
+	uint64_t step = ((uint64_t)sh << 16) / height, at = step * row + step / 2;
+
+	at = at > 32768 ? at - 32768 : 0;
+	*r0 = (uint32_t)(at >> 16) < sh ? (uint32_t)(at >> 16) : sh - 1;
+	*r1 = *r0 + 1 < sh ? *r0 + 1 : sh - 1;
+	*wy = (int32_t)((at >> 8) & 255);
+}
+
+void
+isp_scale_nv12(const uint8_t *sy, size_t sy_stride, const uint8_t *suv, size_t suv_stride, uint32_t sw, uint32_t sh,
+    uint8_t *y, size_t y_stride, uint8_t *uv, size_t uv_stride, uint32_t width, uint32_t height, uint32_t first_row,
+    uint32_t end_row)
+{
+	uint32_t ystep = (uint32_t)(((uint64_t)sw << 16) / width), cw = (width + 1) / 2, scw = (sw + 1) / 2, sch = (sh + 1) / 2;
+	uint32_t cstep = (uint32_t)(((uint64_t)scw << 16) / cw), r0, r1;
+	int32_t wy;
+
+	for (uint32_t row = first_row & ~1u; row < end_row && row < height; row++) {
+		scale_rows(row, height, sh, &r0, &r1, &wy);
+		scale_row(sy + r0 * sy_stride, sy + r1 * sy_stride, wy, sw, 1, width, ystep, y + (size_t)row * y_stride);
+		if ((row & 1) == 0) {
+			scale_rows(row / 2, (height + 1) / 2, sch, &r0, &r1, &wy);
+			scale_row(suv + r0 * suv_stride, suv + r1 * suv_stride, wy, scw, 2, cw, cstep, uv + (size_t)(row / 2) * uv_stride);
+		}
+	}
+}
+
+void
+isp_sharpen_y(const uint8_t *src, size_t src_stride, uint8_t *y, size_t y_stride, uint32_t width, uint32_t height,
+    uint32_t first_row, uint32_t end_row, int amount)
+{
+	for (uint32_t row = first_row; row < end_row && row < height; row++) {
+		const uint8_t *a = src + (size_t)(row > 0 ? row - 1 : 0) * src_stride, *m = src + (size_t)row * src_stride;
+		const uint8_t *c = src + (size_t)(row + 1 < height ? row + 1 : row) * src_stride;
+		uint8_t *o = y + (size_t)row * y_stride;
+
+		for (uint32_t x = 0; x < width; x++) {
+			uint32_t l = x > 0 ? x - 1 : 0, r = x + 1 < width ? x + 1 : x;
+			int32_t blur = a[l] + 2 * a[x] + a[r] + 2 * (m[l] + 2 * m[x] + m[r]) + c[l] + 2 * c[x] + c[r];
+			int32_t v = m[x] + (((16 * m[x] - blur) * amount + (1 << 7)) >> 8);
+
+			o[x] = (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v);
+		}
 	}
 }
 
