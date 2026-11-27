@@ -351,7 +351,7 @@ output_info(int width, int height)
 }
 
 static CFDictionaryRef
-format(int sensor_width, int sensor_height, int max_fps, bool binned, double fov)
+format(int sensor_width, int sensor_height, int max_fps, int fes_width, int fes_height, bool binned, double fov)
 {
 	CFMutableDictionaryRef f = (CFMutableDictionaryRef)new_dict(), outputs = (CFMutableDictionaryRef)new_dict();
 	CMVideoFormatDescriptionRef fd = NULL;
@@ -378,6 +378,14 @@ format(int sensor_width, int sensor_height, int max_fps, bool binned, double fov
 	/* Live Photo: the movie around the photograph (BWIrisStagingNode) is only made for a format that says so */
 	put(f, "IrisSupported", CFRetain(kCFBooleanTrue));
 	put(f, "DefaultAEMaxGain", number_f(64));
+	/*
+	 * CMCapture gives a plist stream format with FES (J172's "Video", under 1080p30, 720p30 and 540p30) only a format
+	 * with a front-end scaler output, and one without FES ("Photo") only a format without.
+	 */
+	if (fes_width > 0 && fes_height > 0) {
+		put(f, "FrontEndScalerOutputWidth", number_i(fes_width));
+		put(f, "FrontEndScalerOutputHeight", number_i(fes_height));
+	}
 
 	/*
 	 * The sensor crop geometry the capture-graph builder reads off this format to resolve non-zero
@@ -496,10 +504,11 @@ static const struct camera {
 	const char      *name, *unique_id;
 	bool            turned;         /* its sensor the other way up from the iPhone's: the pictures turned half round */
 	double          focal_length, f_number, pixel_size, fov;
-	int             formats[2][3];  /* sensor width, height, frames a second of "Photo" and of a video format */
+	int             formats[2][5];  /* sensor width, height, frames a second, front-end scaler output width, height
+	                                 * (0: none) of "Photo" and of a video format */
 } cameras[1] = {
 	{ 1, "Back Camera", "com.apple.avfoundation.avcapturedevice.built-in_video:0", false, 4.0, 1.8, 1.22, 65.0,
-	  { { 3272, 2456, 30 }, { 3272, 1844, 30 } } },        /* "Photo", "Video" */
+	  { { 3272, 2456, 30, 0, 0 }, { 3272, 1844, 30, 1920, 1080 } } },     /* "Photo", "Video" */
 };
 
 struct stream {
@@ -2079,8 +2088,9 @@ stream_create(CFAllocatorRef allocator, const struct camera *camera, CFStringRef
 
 	/* The video format first: with the photo format first, Camera.app's video mode stayed on it. (format_index is
 	 * only said, never used: the ISP draws whatever the graph's buffers are.) */
-	CFDictionaryRef f[2] = { format(camera->formats[1][0], camera->formats[1][1], camera->formats[1][2], false, camera->fov),
-		format(camera->formats[0][0], camera->formats[0][1], camera->formats[0][2], false, camera->fov) };
+	const int *v = camera->formats[1], *p = camera->formats[0];
+	CFDictionaryRef f[2] = { format(v[0], v[1], v[2], v[3], v[4], false, camera->fov),
+		format(p[0], p[1], p[2], p[3], p[4], false, camera->fov) };
 
 	s->formats = CFArrayCreate(NULL, (const void **)f, 2, &kCFTypeArrayCallBacks);
 	s->supported = supported(stream_props, sizeof(stream_props) / sizeof(stream_props[0]));
