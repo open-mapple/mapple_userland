@@ -423,6 +423,8 @@ struct output {
 	unsigned        held_next;
 	bool            said_pool;
 	uint32_t        width, height;          /* of the pictures given last */
+	uint8_t         *luma;                  /* the luma before MAPPLE_CAM_SHARPEN */
+	size_t          luma_size;
 };
 
 static void let_go(struct output *out);
@@ -535,6 +537,7 @@ struct stream {
 	pthread_t       worker;
 	volatile bool   running;
 	volatile bool   graph_running;  /* the capture graph has started this stream: frames may be given out */
+	CVPixelBufferRef primary;       /* this frame's PrimaryScaler picture, for MAPPLE_CAM_DOWNSAMPLE */
 	bool            worker_started;
 	volatile bool   worker_busy;    /* the worker thread has not returned yet (it may outlive a stop: stream_stop) */
 	uint64_t        frames, stills_given;
@@ -921,6 +924,44 @@ torch_set(struct stream *s, CFTypeRef value)
 
 /* ---- the frames ------------------------------------------------------------------------------------- */
 
+/* switches from cameracaptured's environment, for the drawing's speed; none changes anything unless set */
+static struct {
+	bool            qos;            /* MAPPLE_CAM_QOS=1: drawn at USER_INITIATED (else UTILITY), 4 pieces a CPU */
+	bool            downsample;     /* MAPPLE_CAM_DOWNSAMPLE=1: SecondaryScaler's picture scaled from PrimaryScaler's */
+	uint32_t        pieces;         /* MAPPLE_CAM_PIECES=n: the pieces a picture is drawn in */
+	int             sharpen;        /* MAPPLE_CAM_SHARPEN=n: luma sharpened by n/16 (0 to 16) */
+} sw;
+static pthread_once_t sw_once = PTHREAD_ONCE_INIT;
+
+static bool
+env_on(const char *name)
+{
+	const char *v = getenv(name);
+
+	return v != NULL && strcmp(v, "1") == 0;
+}
+
+static void
+read_switches(void)
+{
+	const char *v;
+	int cpus = 8;
+	size_t len = sizeof(cpus);
+
+	sw.qos = env_on("MAPPLE_CAM_QOS");
+	sw.downsample = env_on("MAPPLE_CAM_DOWNSAMPLE");
+	(void)sysctlbyname("hw.activecpu", &cpus, &len, NULL, 0);
+	sw.pieces = sw.qos ? 4 * (uint32_t)(cpus > 0 ? cpus : 8) : 48;
+	if ((v = getenv("MAPPLE_CAM_PIECES")) != NULL && atoi(v) > 0 && atoi(v) <= 256) {
+		sw.pieces = (uint32_t)atoi(v);
+	}
+	if ((v = getenv("MAPPLE_CAM_SHARPEN")) != NULL) {
+		sw.sharpen = atoi(v) < 0 ? 0 : atoi(v) > 16 ? 16 : atoi(v);
+	}
+	say("drawing: %s, %u pieces, second scaler %s, sharpen %d/16", sw.qos ? "USER_INITIATED" : "UTILITY", sw.pieces,
+	    sw.downsample ? "from the first" : "drawn", sw.sharpen);
+}
+
 struct render_job {
 	const struct isp *isp;
 	const struct redwood_camera_frame *f;
@@ -928,6 +969,9 @@ struct render_job {
 	CVPixelBufferRef pb;
 	uint32_t format, width, height, pieces;
 	bool still;                     /* the photograph: every pixel of the sensor (isp_render_still_nv12) */
+	CVPixelBufferRef from;          /* a bigger picture to scale (isp_scale_nv12) instead */
+	const uint8_t *luma;            /* the picture's luma to sharpen from (isp_sharpen_y), with its stride */
+	size_t luma_stride;
 };
 
 static void
@@ -938,7 +982,17 @@ render_piece(void *context, size_t i)
 
 	first &= ~1u;
 	end = i + 1 == j->pieces ? j->height : end & ~1u;
-	if (j->format == PF_BGRA) {
+	if (j->luma != NULL) {
+		isp_sharpen_y(j->luma, j->luma_stride, CVPixelBufferGetBaseAddressOfPlane(j->pb, 0),
+		    CVPixelBufferGetBytesPerRowOfPlane(j->pb, 0), j->width, j->height, first, end, sw.sharpen);
+	} else if (j->from != NULL) {
+		isp_scale_nv12(CVPixelBufferGetBaseAddressOfPlane(j->from, 0), CVPixelBufferGetBytesPerRowOfPlane(j->from, 0),
+		    CVPixelBufferGetBaseAddressOfPlane(j->from, 1), CVPixelBufferGetBytesPerRowOfPlane(j->from, 1),
+		    (uint32_t)CVPixelBufferGetWidth(j->from), (uint32_t)CVPixelBufferGetHeight(j->from),
+		    CVPixelBufferGetBaseAddressOfPlane(j->pb, 0), CVPixelBufferGetBytesPerRowOfPlane(j->pb, 0),
+		    CVPixelBufferGetBaseAddressOfPlane(j->pb, 1), CVPixelBufferGetBytesPerRowOfPlane(j->pb, 1), j->width, j->height,
+		    first, end);
+	} else if (j->format == PF_BGRA) {
 		isp_render_bgra(j->isp, j->f, j->raw, CVPixelBufferGetBaseAddress(j->pb), CVPixelBufferGetBytesPerRow(j->pb), j->width,
 		    j->height, first, end);
 	} else if (j->still) {
@@ -1098,12 +1152,45 @@ deliver(struct stream *s, struct output *out, const struct isp *isp, const struc
 		out->height = height;
 	}
 	CVPixelBufferLockBaseAddress(pb, 0);
+	pthread_once(&sw_once, read_switches);
 
-	struct render_job job = { isp, f, raw, pb, pf, width, height, 48, strcmp(out->name, "StillImage") == 0 && pf != PF_BGRA };
+	struct render_job job = { isp, f, raw, pb, pf, width, height, sw.pieces, strcmp(out->name, "StillImage") == 0 && pf != PF_BGRA,
+		NULL, NULL, 0 };
 	uint64_t began = mach_absolute_time();
+	/* (UTILITY: below the video encoder's priority, the picture being made on the CPU) */
+	dispatch_queue_t q = dispatch_get_global_queue(sw.qos ? QOS_CLASS_USER_INITIATED : QOS_CLASS_UTILITY, 0);
 
-	/* below the video encoder's priority: the picture is made of the sensor's 12 MP frames on the CPU */
-	dispatch_apply_f(job.pieces, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), &job, render_piece);
+	/* the second scaler's picture from the first's when it is a smaller one of the same field (proportions within 1%) */
+	if (sw.downsample && s->primary != NULL && pf != PF_BGRA && strcmp(out->name, "SecondaryScaler") == 0 &&
+	    CVPixelBufferGetPixelFormatType(s->primary) == pf) {
+		uint64_t pw = CVPixelBufferGetWidth(s->primary), ph = CVPixelBufferGetHeight(s->primary);
+		uint64_t a = pw * height, b = ph * width;
+
+		if (pw >= width && ph >= height && (a > b ? a - b : b - a) * 100 <= a &&
+		    CVPixelBufferLockBaseAddress(s->primary, kCVPixelBufferLock_ReadOnly) == kCVReturnSuccess) {
+			job.from = s->primary;
+		}
+	}
+	dispatch_apply_f(job.pieces, q, &job, render_piece);
+	if (job.from != NULL) {
+		CVPixelBufferUnlockBaseAddress(job.from, kCVPixelBufferLock_ReadOnly);
+		job.from = NULL;
+	}
+	if (sw.sharpen > 0 && pf != PF_BGRA) {
+		size_t stride = CVPixelBufferGetBytesPerRowOfPlane(pb, 0), size = stride * height;
+
+		if (size > out->luma_size) {
+			free(out->luma);
+			out->luma = malloc(size);
+			out->luma_size = out->luma != NULL ? size : 0;
+		}
+		if (out->luma != NULL) {
+			memcpy(out->luma, CVPixelBufferGetBaseAddressOfPlane(pb, 0), size);
+			job.luma = out->luma;
+			job.luma_stride = stride;
+			dispatch_apply_f(job.pieces, q, &job, render_piece);
+		}
+	}
 	bool photograph = strcmp(out->name, "StillImage") == 0;
 
 	if (!photograph) {
@@ -1144,6 +1231,9 @@ deliver(struct stream *s, struct output *out, const struct isp *isp, const struc
 	}
 
 	((pixel_buffer_handler)out->handler)(pb, pts);
+	if (sw.downsample && strcmp(out->name, "PrimaryScaler") == 0) {
+		s->primary = CVPixelBufferRetain(pb);
+	}
 	/*
 	 * The moving picture's buffers are kept for HELD frames after they are given. The preview's pool
 	 * would otherwise hand a buffer straight back -- the graph lets go of it as soon as it has passed
@@ -1504,6 +1594,10 @@ give_frame(struct stream *s, const struct isp *isp, const struct redwood_camera_
 			say("the photograph is given (%llu so far)", (unsigned long long)++s->stills_given);
 		}
 	}
+	if (s->primary != NULL) {
+		CVPixelBufferRelease(s->primary);
+		s->primary = NULL;
+	}
 	pthread_mutex_unlock(&s->lock);
 }
 
@@ -1575,6 +1669,15 @@ worker_body(void *context)
 	isp_init(&isp);
 	const char *par_env = getenv("MAPPLE_CAM_PAR_16_9");
 	bool par_16_9 = par_env != NULL && strcmp(par_env, "1") == 0;
+
+	/* MAPPLE_CAM_FIXED=1: the integer drawing; MAPPLE_CAM_AE_TARGET=t: AE holds green at t of white (0.05 to 0.5) */
+	isp.fixed = env_on("MAPPLE_CAM_FIXED");
+	if (getenv("MAPPLE_CAM_AE_TARGET") != NULL) {
+		float t = strtof(getenv("MAPPLE_CAM_AE_TARGET"), NULL);
+
+		isp.ae_target = t >= 0.05f && t <= 0.5f ? t : 0;
+	}
+	say("isp: %s drawing, AE target %.2f of white", isp.fixed ? "integer" : "float", isp.ae_target > 0 ? isp.ae_target : 0.15);
 
 	{
 		/* the tone curve's contrast (redwood-contrast in the tuning directory, 0 to 1; 0.35 if absent) */
@@ -1926,6 +2029,9 @@ stream_stop(CMBaseObjectRef o)
 	s->graph_running = false;
 	for (int i = 0; i < OUTPUTS; i++) {
 		let_go(&s->out[i]);
+		free(s->out[i].luma);
+		s->out[i].luma = NULL;
+		s->out[i].luma_size = 0;
 	}
 	pthread_mutex_unlock(&s->lock);
 	s->running = false;
