@@ -26,6 +26,7 @@ isp_init(struct isp *isp)
 	isp->digital = 1;
 	isp->digital_next = 1;
 	isp->zoom = 1;
+	isp->par = 1;
 	for (int i = 0; i < 4; i++) isp->black.site[i] = isp->black.low[i] = 64;
 	for (int i = 0; i < 3; i++) {
 		isp->ccm[i][i] = 1;
@@ -514,20 +515,24 @@ isp_awb(struct isp *isp, const struct isp_stats *s)
 	}
 }
 
-/* the part of the sensor's cells the picture shows: its middle, in the picture's proportions, 1/zoom of it each way */
+/*
+ * the part of the sensor's cells the picture shows: its middle, in the picture's proportions (each cell par times as
+ * wide as it is high), 1/zoom of it each way
+ */
 static void
 crop(const struct isp *isp, const struct redwood_camera_frame *f, uint32_t width, uint32_t height, uint32_t *x0, uint32_t *y0,
     uint32_t *cw, uint32_t *ch)
 {
 	uint32_t w = f->width / 2, h = f->height / 2;
 	float zoom = isp->zoom < 1 ? 1 : isp->zoom;
+	double par = isp->par > 0 ? isp->par : 1;
 
-	if ((uint64_t)width * h > (uint64_t)height * w) {
+	if ((double)width * h > (double)height * w * par) {
 		*cw = w;
-		*ch = (uint32_t)((uint64_t)w * height / width);
+		*ch = (uint32_t)(w * par * height / width + 1e-6);
 	} else {
 		*ch = h;
-		*cw = (uint32_t)((uint64_t)h * width / height);
+		*cw = (uint32_t)(h * width / (height * par) + 1e-6);
 	}
 	*cw = (uint32_t)(*cw / zoom) < 2 ? 2 : (uint32_t)(*cw / zoom);
 	*ch = (uint32_t)(*ch / zoom) < 2 ? 2 : (uint32_t)(*ch / zoom);

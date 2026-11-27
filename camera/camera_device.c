@@ -1495,6 +1495,9 @@ worker_body(void *context)
 		return NULL;
 	}
 	isp_init(&isp);
+	const char *par_env = getenv("MAPPLE_CAM_PAR_16_9");
+	bool par_16_9 = par_env != NULL && strcmp(par_env, "1") == 0;
+
 	{
 		/* the tone curve's contrast (redwood-contrast in the tuning directory, 0 to 1; 0.35 if absent) */
 		FILE *cf = fopen(rw_path("redwood-contrast", (char[160]){0}, 160), "r");
@@ -1627,6 +1630,8 @@ worker_body(void *context)
 		cct = cct < 0 ? colour_temperature(&isp) : cct * 0.97f + colour_temperature(&isp) * 0.03f;
 		isp_tune(&isp, lux, cct);
 		isp.zoom = s->zoom;
+		/* a frame camsv squeezed across (1200 samples of a 1920-pixel line): its cells widened back to 16:9 */
+		isp.par = par_16_9 ? 16.0 * f->height / (9.0 * f->width) : 1;
 		isp.turned = s->camera->turned;
 		isp.mirror = false;
 		{

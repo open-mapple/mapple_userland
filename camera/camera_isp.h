@@ -97,6 +97,7 @@ struct isp {
 	float           digital_next;   /* the digital gain that goes with the exposure asked for, from its first frame */
 	float           bias;           /* the exposure slider's, on the picture at once (0: none); AE does not see it */
 	float           zoom;           /* the picture is the middle 1/zoom of the sensor each way (1: the whole of it) */
+	double          par;            /* a cell's width over its height as the picture shows it (1: square) */
 	bool            turned;         /* the picture turned half round (a sensor mounted the other way up) */
 	bool            mirror;         /* ... and/or mirrored left to right (each line from its end) */
 	float           ccm[3][3];      /* the colour matrix, camera RGB (white balanced) to linear sRGB; rows sum to 1 */
