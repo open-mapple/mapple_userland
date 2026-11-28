@@ -933,10 +933,52 @@ static struct {
 } sw;
 static pthread_once_t sw_once = PTHREAD_ONCE_INIT;
 
+/*
+ * A switch: cameracaptured's environment, else the line NAME=value of the tuning directory's "switches" (launchd reads
+ * the environment only at boot; the file is read once a process, so a restart of cameracaptured takes a new one).
+ */
+static char switch_file[2048];
+static pthread_once_t switch_once = PTHREAD_ONCE_INIT;
+
+static void
+read_switch_file(void)
+{
+	FILE *sf = fopen(rw_path("switches", (char[160]){0}, 160), "r");
+
+	if (sf != NULL) {
+		switch_file[fread(switch_file, 1, sizeof(switch_file) - 1, sf)] = 0;
+		fclose(sf);
+	}
+}
+
+static const char *
+cam_switch(const char *name)
+{
+	static __thread char value[64];
+	const char *v = getenv(name), *p;
+	size_t len = strlen(name);
+
+	if (v != NULL) {
+		return v;
+	}
+	pthread_once(&switch_once, read_switch_file);
+	for (p = switch_file; *p != 0; p += strcspn(p, "\n"), p += *p == '\n') {
+		if (strncmp(p, name, len) == 0 && p[len] == '=') {
+			size_t n = strcspn(p + len + 1, "\r\n");
+
+			n = n < sizeof(value) - 1 ? n : sizeof(value) - 1;
+			memcpy(value, p + len + 1, n);
+			value[n] = 0;
+			return value;
+		}
+	}
+	return NULL;
+}
+
 static bool
 env_on(const char *name)
 {
-	const char *v = getenv(name);
+	const char *v = cam_switch(name);
 
 	return v != NULL && strcmp(v, "1") == 0;
 }
@@ -952,10 +994,10 @@ read_switches(void)
 	sw.downsample = env_on("MAPPLE_CAM_DOWNSAMPLE");
 	(void)sysctlbyname("hw.activecpu", &cpus, &len, NULL, 0);
 	sw.pieces = sw.qos ? 4 * (uint32_t)(cpus > 0 ? cpus : 8) : 48;
-	if ((v = getenv("MAPPLE_CAM_PIECES")) != NULL && atoi(v) > 0 && atoi(v) <= 256) {
+	if ((v = cam_switch("MAPPLE_CAM_PIECES")) != NULL && atoi(v) > 0 && atoi(v) <= 256) {
 		sw.pieces = (uint32_t)atoi(v);
 	}
-	if ((v = getenv("MAPPLE_CAM_SHARPEN")) != NULL) {
+	if ((v = cam_switch("MAPPLE_CAM_SHARPEN")) != NULL) {
 		sw.sharpen = atoi(v) < 0 ? 0 : atoi(v) > 16 ? 16 : atoi(v);
 	}
 	say("drawing: %s, %u pieces, second scaler %s, sharpen %d/16", sw.qos ? "USER_INITIATED" : "UTILITY", sw.pieces,
@@ -1667,13 +1709,12 @@ worker_body(void *context)
 		return NULL;
 	}
 	isp_init(&isp);
-	const char *par_env = getenv("MAPPLE_CAM_PAR_16_9");
-	bool par_16_9 = par_env != NULL && strcmp(par_env, "1") == 0;
+	bool par_16_9 = env_on("MAPPLE_CAM_PAR_16_9");
 
 	/* MAPPLE_CAM_FIXED=1: the integer drawing; MAPPLE_CAM_AE_TARGET=t: AE holds green at t of white (0.05 to 0.5) */
 	isp.fixed = env_on("MAPPLE_CAM_FIXED");
-	if (getenv("MAPPLE_CAM_AE_TARGET") != NULL) {
-		float t = strtof(getenv("MAPPLE_CAM_AE_TARGET"), NULL);
+	if (cam_switch("MAPPLE_CAM_AE_TARGET") != NULL) {
+		float t = strtof(cam_switch("MAPPLE_CAM_AE_TARGET"), NULL);
 
 		isp.ae_target = t >= 0.05f && t <= 0.5f ? t : 0;
 	}
