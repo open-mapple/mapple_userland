@@ -1583,6 +1583,21 @@ rw_path(const char *leaf, char *buf, size_t size)
 
 static void *worker_body(void *context);
 
+/*
+ * A read that brought no frame (EAGAIN): whether to go on waiting. While its ring runs the kernel waits up to a second
+ * for a frame; once the ring has stopped (no read for 2 s) it answers at once, so a quick answer gets a pause here
+ * rather than another read straight away. No frame for NO_FRAME_S and the worker ends.
+ */
+#define NO_FRAME_S      10
+static bool
+no_frame_wait(uint64_t t_read, const uint64_t *frame_at)
+{
+	if (mach_absolute_time() - t_read < 50 * 24000ull) {
+		usleep(100000);
+	}
+	return mach_absolute_time() - *frame_at < NO_FRAME_S * 1000 * 24000ull;
+}
+
 /* the worker, and a flag when it is over (stream_stop does not wait for ever for it) */
 static void *
 worker(void *context)
@@ -1702,6 +1717,7 @@ worker_body(void *context)
 	float lux = -1, cct = -1;
 	struct af af = { 0 };
 	int device = open(MAPPLE_CAMERA_DEVICE, O_RDWR), failures = 0;
+	uint64_t frame_at = mach_absolute_time();
 
 	pthread_setname_np("redwood-camera");
 	if (device < 0) {
@@ -1794,10 +1810,18 @@ worker_body(void *context)
 				next_buffer = 0;
 				continue;
 			}
-			failures += n < 0 && errno == EAGAIN ? 0 : 1;
+			if (n < 0 && errno == EAGAIN) {
+				if (!no_frame_wait(t_read, &frame_at)) {
+					say("no frame from the kernel for %d s: the frames stop here", NO_FRAME_S);
+					break;
+				}
+				continue;
+			}
+			failures++;
 			continue;
 		}
 		failures = 0;
+		frame_at = mach_absolute_time();
 		{
 			/*
 			 * A frame of another size: its picture did not fit this buffer, and drawing it by its own header
