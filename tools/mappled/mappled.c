@@ -31,12 +31,14 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include <removefile.h>
 #include <signal.h>
 #include <spawn.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -44,6 +46,7 @@
 #define LINK_DEV    "/dev/mapplelink"
 #define TESTS_DIR   "/private/var/root/mapple-dev"
 #define AUTORUN_DIR TESTS_DIR "/autorun"
+#define DIRS_CLEANER "/private/var/dirs_cleaner"
 #define MAX_JOBS    16
 #define MAX_ARGS    64
 
@@ -267,6 +270,31 @@ list_dir(const char *id, const char *dir)
     say("[%s] exit 0\n", id);
 }
 
+/*
+ * launchd's boot task dirs_cleaner moves /tmp, /var/run and /var/mobile/tmp aside into /private/var/dirs_cleaner, but
+ * on this root its own removal never runs (each boot it logs "dc_reset: /tmp: Invalid argument" and stops), so the
+ * moved copies pile up until the volume is full. Everything there is an earlier boot's temporary files.
+ */
+static void *
+empty_dirs_cleaner(void *unused)
+{
+    (void)unused;
+    setiopolicy_np(IOPOL_TYPE_DISK, IOPOL_SCOPE_THREAD, IOPOL_THROTTLE);
+    DIR *d = opendir(DIRS_CLEANER);
+    struct dirent *e;
+    while (d && (e = readdir(d)) != NULL) {
+        char p[1024];
+        if (strcmp(e->d_name, ".") && strcmp(e->d_name, "..")) {
+            snprintf(p, sizeof(p), DIRS_CLEANER "/%s", e->d_name);
+            removefile(p, NULL, REMOVEFILE_RECURSIVE);
+        }
+    }
+    if (d) {
+        closedir(d);
+    }
+    return NULL;
+}
+
 /* Every executable regular file in the autorun directory, in name order, one after the other. */
 static void *
 autorun(void *unused)
@@ -373,6 +401,10 @@ main(void)
     mkdir(AUTORUN_DIR, 0755);
     chdir(TESTS_DIR);
     lpm_bridge();       /* before the link: Low Power Mode works without USB too */
+    pthread_t cleaner;
+    if (pthread_create(&cleaner, NULL, empty_dirs_cleaner, NULL) == 0) {
+        pthread_detach(cleaner);
+    }
     int fd;
     for (int tries = 0; (fd = open(LINK_DEV, O_RDWR)) < 0; tries++) {
         if (tries == 30) {      /* old kernel without the device: autorun to the console, then keep waiting */
