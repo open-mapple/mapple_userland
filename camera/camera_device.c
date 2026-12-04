@@ -507,10 +507,12 @@ static const struct camera {
 	bool            turned;         /* its sensor the other way up from the iPhone's: the pictures turned half round */
 	double          focal_length, f_number, pixel_size, fov;
 	int             formats[2][5];  /* sensor width, height, frames a second, front-end scaler output width, height
-	                                 * (0: none) of "Photo" and of a video format */
+	                                 * (0: none) of "Photo" and of a video format. CMCapture takes a format with
+	                                 * VideoStabilizationSupported (1080p30) only from a scaler output larger than
+	                                 * it both ways, so the video one is 1080p's with a tenth more. */
 } cameras[1] = {
 	{ 1, "Back Camera", "com.apple.avfoundation.avcapturedevice.built-in_video:0", false, 4.0, 1.8, 1.22, 65.0,
-	  { { 3272, 2456, 30, 0, 0 }, { 3272, 1844, 30, 1920, 1080 } } },     /* "Photo", "Video" */
+	  { { 3272, 2456, 30, 0, 0 }, { 3272, 1844, 30, 2112, 1188 } } },     /* "Photo", "Video" */
 };
 
 struct stream {
