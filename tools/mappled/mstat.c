@@ -827,6 +827,22 @@ main(int argc, char **argv)
 	}
 	if (argc > 2 && strcmp(argv[1], "sum") == 0) {
 		int list = strcmp(argv[2], "-l") == 0, rc = 0;
+		if (argc > 3 && strcmp(argv[2], "-f") == 0) {	/* the paths one per line in a file, "l PATH" for -l */
+			FILE *f = fopen(argv[3], "r");
+			if (f == NULL) {
+				perror(argv[3]);
+				return 1;
+			}
+			char line[1024];
+			while (fgets(line, sizeof(line), f) != NULL) {
+				line[strcspn(line, "\n")] = 0;
+				if (line[0] != 0) {
+					rc |= strncmp(line, "l ", 2) == 0 ? sum_path(line + 2, 1) : sum_path(line, 0);
+				}
+			}
+			fclose(f);
+			return rc;
+		}
 		for (int i = 2 + list; i < argc; i++) {
 			rc |= sum_path(argv[i], list);
 		}
@@ -940,7 +956,7 @@ main(int argc, char **argv)
 	if (argc > 2 && strcmp(argv[1], "sysctl") == 0) {
 		return cmd_sysctl(argc - 2, argv + 2);
 	}
-	printf("usage: mstat cpu MS N | top MS [N] | mem | burn SEC | ls DIR | sum [-l] PATH.. | rm [-r] PATH.. | mv FROM TO | sync | mkdir DIR | chown U G PATH | sysctl NAME.. | kill PID [SIG] |\n"
+	printf("usage: mstat cpu MS N | top MS [N] | mem | burn SEC | ls DIR | sum [-l] PATH.. | sum -f LIST | rm [-r] PATH.. | mv FROM TO | sync | mkdir DIR | chown U G PATH | sysctl NAME.. | kill PID [SIG] |\n"
 	    "       set NAME VALUE | jetsam [NAME..] | pressure PID [warn|critical] | gpu [objects|memory] | kmem [KIB] | log PROC [SEC] | stack PID [N] | chain PID | mg KEY.. | bluetool SCRIPT | surfaces | poster [reset NAME] | fill MB [SEC]\n");
 	return 2;
 }
