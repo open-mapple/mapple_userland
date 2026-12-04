@@ -449,6 +449,54 @@ sum_path(const char *path, int list)
 	return rc;
 }
 
+/* Removes PATH (a directory only with recurse). Never user data or the modem's files. */
+static int
+rm_path(const char *path, int recurse)
+{
+	if (path[0] != '/' || strstr(path, "/mobile") != NULL || strstr(path, "nvram") != NULL ||
+	    strstr(path, "nvdata") != NULL || strstr(path, "modem") != NULL || strstr(path, "/..") != NULL) {
+		fprintf(stderr, "%s: refused\n", path);
+		return 1;
+	}
+	struct stat st;
+	if (lstat(path, &st) != 0) {
+		perror(path);
+		return 1;
+	}
+	int rc = 0;
+	if (S_ISDIR(st.st_mode)) {
+		if (!recurse) {
+			fprintf(stderr, "%s: a directory (rm -r)\n", path);
+			return 1;
+		}
+		DIR *d = opendir(path);
+		if (d == NULL) {
+			perror(path);
+			return 1;
+		}
+		struct dirent *e;
+		while ((e = readdir(d)) != NULL) {
+			if (strcmp(e->d_name, ".") != 0 && strcmp(e->d_name, "..") != 0) {
+				char sub[1024];
+				snprintf(sub, sizeof(sub), "%s/%s", path, e->d_name);
+				rc |= rm_path(sub, 1);
+			}
+		}
+		closedir(d);
+		if (rc == 0 && rmdir(path) != 0) {
+			perror(path);
+			rc = 1;
+		}
+	} else if (unlink(path) != 0) {
+		perror(path);
+		rc = 1;
+	}
+	if (rc == 0) {
+		printf("removed %s\n", path);
+	}
+	return rc;
+}
+
 /* PosterBoard's data container: the one whose metadata names com.apple.PosterBoard. */
 static int
 poster_container(char *out, size_t len)
@@ -770,6 +818,13 @@ main(int argc, char **argv)
 	if (argc > 2 && strcmp(argv[1], "ls") == 0) {
 		return cmd_ls(argv[2]);
 	}
+	if (argc > 2 && strcmp(argv[1], "rm") == 0) {
+		int recurse = strcmp(argv[2], "-r") == 0, rc = 0;
+		for (int i = 2 + recurse; i < argc; i++) {
+			rc |= rm_path(argv[i], recurse);
+		}
+		return rc;
+	}
 	if (argc > 2 && strcmp(argv[1], "sum") == 0) {
 		int list = strcmp(argv[2], "-l") == 0, rc = 0;
 		for (int i = 2 + list; i < argc; i++) {
@@ -885,7 +940,7 @@ main(int argc, char **argv)
 	if (argc > 2 && strcmp(argv[1], "sysctl") == 0) {
 		return cmd_sysctl(argc - 2, argv + 2);
 	}
-	printf("usage: mstat cpu MS N | top MS [N] | mem | burn SEC | ls DIR | sum [-l] PATH.. | mv FROM TO | sync | mkdir DIR | chown U G PATH | sysctl NAME.. | kill PID [SIG] |\n"
+	printf("usage: mstat cpu MS N | top MS [N] | mem | burn SEC | ls DIR | sum [-l] PATH.. | rm [-r] PATH.. | mv FROM TO | sync | mkdir DIR | chown U G PATH | sysctl NAME.. | kill PID [SIG] |\n"
 	    "       set NAME VALUE | jetsam [NAME..] | pressure PID [warn|critical] | gpu [objects|memory] | kmem [KIB] | log PROC [SEC] | stack PID [N] | chain PID | mg KEY.. | bluetool SCRIPT | surfaces | poster [reset NAME] | fill MB [SEC]\n");
 	return 2;
 }
