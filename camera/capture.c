@@ -15,8 +15,8 @@
  * (its unslid address below); otherwise it is left alone and said in the log.
  *
  * Recordings: there is no hardware encoder here, so the H.264 encoder of h264_encoder.c (OpenH264) is registered
- * with this process's VideoToolbox. Encodes run in the process that asks only because root-tweaks turns CoreMedia's
- * SeparateCodecProcess_Encode off; with it on, videocodecd would run them and never see this encoder.
+ * with this process's VideoToolbox. It encodes here only with CoreMedia's SeparateCodecProcess_Encode off; on, as
+ * shipped, videocodecd runs cameracaptured's encodes, with the same encoder from videoencoder.dylib (mp_vcd=1).
  */
 #include <CoreFoundation/CoreFoundation.h>
 #include <CoreMedia/CoreMedia.h>

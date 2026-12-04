@@ -1,6 +1,7 @@
 #!/bin/bash
-# Builds capture.dylib (capture.c, camera_device.c, camera_isp.c, h264_encoder.c) for the phone: arm64, ad-hoc
-# signed. It goes to /usr/lib/mapple/ on the root; the kernel puts it into cameracaptured with mp_capd=1.
+# Builds capture.dylib (capture.c, camera_device.c, camera_isp.c, h264_encoder.c) and videoencoder.dylib
+# (videoencoder.c, h264_encoder.c) for the phone: arm64, ad-hoc signed. They go to /usr/lib/mapple/ on the root; the
+# kernel puts capture.dylib into cameracaptured with mp_capd=1, videoencoder.dylib into videocodecd with mp_vcd=1.
 # Usage: camera/build.sh OUT_DIR OPENH264_DIR   (OPENH264_DIR: OpenH264's source tree after
 #   make OS=ios ARCH=arm64 SDK_MIN=16.0 libopenh264.a)
 set -euo pipefail
@@ -14,5 +15,9 @@ xcrun --sdk iphoneos clang -target arm64-apple-ios16.0 -O2 -Wall -dynamiclib \
 	-framework CoreFoundation -framework CoreMedia -framework CoreVideo -lobjc -lc++ -I"$OH/codec/api" \
 	-o "$OUT/capture.dylib" "$HERE/capture.c" "$HERE/camera_device.c" "$HERE/camera_isp.c" "$HERE/h264_encoder.c" \
 	"$OH/libopenh264.a"
-codesign -s - -f "$OUT/capture.dylib"
-file "$OUT/capture.dylib"
+xcrun --sdk iphoneos clang -target arm64-apple-ios16.0 -O2 -Wall -dynamiclib \
+	-install_name /usr/lib/mapple/videoencoder.dylib \
+	-framework CoreFoundation -framework CoreMedia -framework CoreVideo -lc++ -I"$OH/codec/api" \
+	-o "$OUT/videoencoder.dylib" "$HERE/videoencoder.c" "$HERE/h264_encoder.c" "$OH/libopenh264.a"
+codesign -s - -f "$OUT/capture.dylib" "$OUT/videoencoder.dylib"
+file "$OUT/capture.dylib" "$OUT/videoencoder.dylib"
