@@ -33,6 +33,7 @@
  *   mstat poster [reset NAME]  PosterBoard's data container and its Application Support; reset moves NAME aside
  *                        (the lock screen falls back to a default poster when PosterBoard starts again)
  */
+#include <CommonCrypto/CommonDigest.h>
 #include <dirent.h>
 #include <dlfcn.h>
 #include <CoreFoundation/CoreFoundation.h>
@@ -384,6 +385,70 @@ cmd_gpu(void)
 
 static int cmd_ls(const char *dir);
 
+/* One line per path for the root sync: type, mode, owner, then the SHA-256 (files) or the target (links).
+ * Directories are walked unless list is set; then only their entries' types and names, one level. */
+static int
+sum_path(const char *path, int list)
+{
+	struct stat st;
+	if (lstat(path, &st) != 0) {
+		printf("- %s\n", path);
+		return 1;
+	}
+	int rc = 0;
+	if (S_ISDIR(st.st_mode)) {
+		if (!list) {
+			printf("d %04o %u %u - %s\n", st.st_mode & 07777, st.st_uid, st.st_gid, path);
+		}
+		DIR *d = opendir(path);
+		if (d == NULL) {
+			perror(path);
+			return 1;
+		}
+		struct dirent *e;
+		while ((e = readdir(d)) != NULL) {
+			if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) {
+				continue;
+			}
+			char sub[1024];
+			snprintf(sub, sizeof(sub), "%s/%s", path, e->d_name);
+			if (list) {
+				printf("%c %s\n", e->d_type == DT_DIR ? 'd' : e->d_type == DT_LNK ? 'l' : 'f', sub);
+			} else {
+				rc |= sum_path(sub, 0);
+			}
+		}
+		closedir(d);
+	} else if (S_ISLNK(st.st_mode)) {
+		char t[1024];
+		ssize_t n = readlink(path, t, sizeof(t) - 1);
+		t[n < 0 ? 0 : n] = 0;
+		printf("l %04o %u %u %s -> %s\n", st.st_mode & 07777, st.st_uid, st.st_gid, path, t);
+	} else {
+		FILE *f = fopen(path, "rb");
+		if (f == NULL) {
+			perror(path);
+			return 1;
+		}
+		CC_SHA256_CTX c;
+		unsigned char buf[1 << 16], md[CC_SHA256_DIGEST_LENGTH];
+		size_t n;
+		CC_SHA256_Init(&c);
+		while ((n = fread(buf, 1, sizeof(buf), f)) > 0) {
+			CC_SHA256_Update(&c, buf, (CC_LONG)n);
+		}
+		rc = ferror(f);
+		fclose(f);
+		CC_SHA256_Final(md, &c);
+		printf("f %04o %u %u ", st.st_mode & 07777, st.st_uid, st.st_gid);
+		for (int i = 0; i < CC_SHA256_DIGEST_LENGTH; i++) {
+			printf("%02x", md[i]);
+		}
+		printf(" %s%s\n", path, rc ? " (read error)" : "");
+	}
+	return rc;
+}
+
 /* PosterBoard's data container: the one whose metadata names com.apple.PosterBoard. */
 static int
 poster_container(char *out, size_t len)
@@ -705,6 +770,13 @@ main(int argc, char **argv)
 	if (argc > 2 && strcmp(argv[1], "ls") == 0) {
 		return cmd_ls(argv[2]);
 	}
+	if (argc > 2 && strcmp(argv[1], "sum") == 0) {
+		int list = strcmp(argv[2], "-l") == 0, rc = 0;
+		for (int i = 2 + list; i < argc; i++) {
+			rc |= sum_path(argv[i], list);
+		}
+		return rc;
+	}
 	if (argc > 2 && strcmp(argv[1], "mkdir") == 0) {
 		if (mkdir(argv[2], 0755) != 0) {
 			perror("mkdir");
@@ -813,7 +885,7 @@ main(int argc, char **argv)
 	if (argc > 2 && strcmp(argv[1], "sysctl") == 0) {
 		return cmd_sysctl(argc - 2, argv + 2);
 	}
-	printf("usage: mstat cpu MS N | top MS [N] | mem | burn SEC | ls DIR | mv FROM TO | sync | mkdir DIR | chown U G PATH | sysctl NAME.. | kill PID [SIG] |\n"
+	printf("usage: mstat cpu MS N | top MS [N] | mem | burn SEC | ls DIR | sum [-l] PATH.. | mv FROM TO | sync | mkdir DIR | chown U G PATH | sysctl NAME.. | kill PID [SIG] |\n"
 	    "       set NAME VALUE | jetsam [NAME..] | pressure PID [warn|critical] | gpu [objects|memory] | kmem [KIB] | log PROC [SEC] | stack PID [N] | chain PID | mg KEY.. | bluetool SCRIPT | surfaces | poster [reset NAME] | fill MB [SEC]\n");
 	return 2;
 }
