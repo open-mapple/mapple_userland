@@ -61,3 +61,8 @@ LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON
 ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+camera/build.sh links Kvazaar (github.com/ultravideo/kvazaar, v2.3.2) into videoencoder.dylib when given KVZ_SRC and
+KVZ_LIB: BSD 3-Clause, Copyright (c) 2021, Tampere University, ITU/ISO/IEC, project contributors. Its full licence and
+the notices of its libmd5.c (public domain) and libmd5.h (BSD, Copyright (c) 2010-2015, ITU/ISO/IEC) are in
+camera/NOTICE-Kvazaar.txt, which build.sh copies next to the dylib.

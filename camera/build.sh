@@ -15,9 +15,18 @@ xcrun --sdk iphoneos clang -target arm64-apple-ios16.0 -O2 -Wall -dynamiclib \
 	-framework CoreFoundation -framework CoreMedia -framework CoreVideo -lobjc -lc++ -I"$OH/codec/api" \
 	-o "$OUT/capture.dylib" "$HERE/capture.c" "$HERE/camera_device.c" "$HERE/camera_isp.c" "$HERE/h264_encoder.c" \
 	"$OH/libopenh264.a"
+# Optional paired inputs from the pinned 8-bit Kvazaar v2.3.2 checkout.
+tile_flags=()
+tile_lib=()
+if [[ -n ${KVZ_SRC:-} || -n ${KVZ_LIB:-} ]]; then
+    [[ -f "${KVZ_SRC:?}/src/kvazaar.h" && -f "${KVZ_LIB:?}" ]]
+    tile_flags=(-DMAPPLE_TILE_HEVC=1 "-I$KVZ_SRC/src")
+    tile_lib=("$KVZ_LIB")
+    cp "$HERE/NOTICE-Kvazaar.txt" "$OUT/NOTICE-Kvazaar.txt"
+fi
 xcrun --sdk iphoneos clang -target arm64-apple-ios16.0 -O2 -Wall -dynamiclib \
 	-install_name /usr/lib/mapple/videoencoder.dylib \
 	-framework CoreFoundation -framework CoreMedia -framework CoreVideo -lc++ -I"$OH/codec/api" \
-	-o "$OUT/videoencoder.dylib" "$HERE/videoencoder.c" "$HERE/h264_encoder.c" "$OH/libopenh264.a"
+	-o "$OUT/videoencoder.dylib" ${tile_flags[@]+"${tile_flags[@]}"} "$HERE/videoencoder.c" "$HERE/h264_encoder.c" "$OH/libopenh264.a" ${tile_lib[@]+"${tile_lib[@]}"}
 codesign -s - -f "$OUT/capture.dylib" "$OUT/videoencoder.dylib"
 file "$OUT/capture.dylib" "$OUT/videoencoder.dylib"

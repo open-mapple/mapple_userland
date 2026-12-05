@@ -7,10 +7,16 @@
 #include <stdbool.h>
 
 extern bool redwood_h264_register(void);
+#ifdef MAPPLE_TILE_HEVC
+extern bool mapple_tile_register(void);
+#endif
 
 __attribute__((constructor))
 static void
 videoencoder_start(void)
 {
 	(void)redwood_h264_register();
+#ifdef MAPPLE_TILE_HEVC
+	(void)mapple_tile_register();
+#endif
 }

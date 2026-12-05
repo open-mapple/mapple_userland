@@ -823,3 +823,7 @@ redwood_h264_register(void)
 	say("registered %s for avc1: %d", ENCODER_ID, (int)st);
 	return ok;
 }
+
+#ifdef MAPPLE_TILE_HEVC
+#include "tile_encoder.inc"
+#endif
