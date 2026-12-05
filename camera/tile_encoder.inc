@@ -57,9 +57,9 @@ static OSStatus tile_start(CMBaseObjectRef o, VTEncoderSessionRef session, CFDic
     OSStatus st = ERR_ALLOC;
     if (!req || !attrs || !fmts ||
         !tile_number(req,CFSTR("HorizontalOffsetAlignment"),tile_offset_align) ||
-        !tile_number(req,CFSTR("VerticalOffsetAlignment"),tile_offset_align) ||
-        !tile_number(attrs,kCVPixelBufferBytesPerRowAlignmentKey,tile_buffer_align) ||
-        !tile_number(attrs,kCVPixelBufferPlaneAlignmentKey,tile_buffer_align)) goto done;
+        !tile_number(req,CFSTR("VerticalOffsetAlignment"),tile_offset_align)) goto done;
+    /* No row or plane alignment: CMPhoto copies every tile of a buffer without an IOSurface when a plane alignment
+     * is set, and the copy loses the canvas's clean aperture and colour attachments. */
     CFDictionarySetValue(req,CFSTR("EncoderSupportsSourcePadding"),kCFBooleanTrue);
     CFDictionarySetValue(attrs,kCVPixelBufferPixelFormatTypeKey,fmts);
     os_log(OS_LOG_DEFAULT,"mapple hvc1 tile start %dx%d hardware preference %d",w,h,
@@ -139,7 +139,7 @@ static OSStatus tile_set(CMBaseObjectRef o, CFStringRef k, CFTypeRef v)
     pthread_mutex_lock(&s->lock);
     OSStatus st = tile_apply(&s->policy,k,v);
     pthread_mutex_unlock(&s->lock);
-    if (st) os_log(OS_LOG_DEFAULT,"mapple hvc1 property %{public}@ = %{public}@ refused %d",k,v,(int)st);
+    os_log(OS_LOG_DEFAULT,"mapple hvc1 property %{public}@ = %{public}@: %d",k,v,(int)st);
     return st;
 }
 struct tile_updates { struct tile_policy policy; OSStatus status; };
@@ -161,7 +161,7 @@ static OSStatus tile_set_many(CMBaseObjectRef o, CFDictionaryRef d)
     if (!u.status && qp) u.status = tile_apply(&u.policy,CFSTR("InitialQPI"),qp);
     if (!u.status) s->policy = u.policy;
     pthread_mutex_unlock(&s->lock);
-    if (u.status) os_log(OS_LOG_DEFAULT,"mapple hvc1 properties %{public}@ refused %d",d,(int)u.status);
+    os_log(OS_LOG_DEFAULT,"mapple hvc1 properties %{public}@: %d",d,(int)u.status);
     return u.status;
 }
 static OSStatus tile_supported(CMBaseObjectRef o, CFDictionaryRef *out)
@@ -235,6 +235,12 @@ static OSStatus tile_encode(CMBaseObjectRef o,uint64_t token,CVPixelBufferRef pb
     if (flags) *flags=0;
     if (!pb || (opts && CFDictionaryContainsKey(opts,CFSTR("ReconstructedPixelBuffer")))) return TILE_UNAVAILABLE;
     OSType fmt = CVPixelBufferGetPixelFormatType(pb);
+    CFDictionaryRef att = CVBufferCopyAttachments(pb,kCVAttachmentMode_ShouldPropagate);
+    os_log(OS_LOG_DEFAULT,"mapple hvc1 tile %llu: buffer %zux%zu '%{public}.4s' iosurface %d at %d,%d size %dx%d, attachments %{public}@",
+        (unsigned long long)token,CVPixelBufferGetWidth(pb),CVPixelBufferGetHeight(pb),(const char *)&(OSType){OSSwapHostToBigInt32(fmt)},
+        CVPixelBufferGetIOSurface(pb) != NULL,
+        (int32_t)offset,(int32_t)(offset>>32),rw,rh,att);
+    if (att) CFRelease(att);
     if (fmt!=kCVPixelFormatType_420YpCbCr8BiPlanarFullRange && fmt!=kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)
         return TILE_UNAVAILABLE;
     pthread_mutex_lock(&s->lock);
