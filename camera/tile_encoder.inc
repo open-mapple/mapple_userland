@@ -2,6 +2,7 @@
  * unit's derived-object ABI, registration functions and CFNumber helper. */
 #include "tile_kvz.h"
 #include <math.h>
+#include <os/log.h>
 #include <stddef.h>
 
 #define TILE_UNAVAILABLE (-12782)
@@ -43,7 +44,7 @@ static OSStatus tile_start(CMBaseObjectRef o, VTEncoderSessionRef session, CFDic
     pthread_mutex_unlock(&s->lock);
     if (started) return ERR_PARAM;
     if (spec && CFDictionaryGetValue(spec,CFSTR("RequireHardwareAcceleratedVideoEncoder")) == kCFBooleanTrue) {
-        fprintf(stderr,"mapple hvc1 hardware required at tile start\n");
+        os_log(OS_LOG_DEFAULT,"mapple hvc1 hardware required at tile start");
         return TILE_UNAVAILABLE;
     }
     CFMutableDictionaryRef req = tile_dict(), attrs = tile_dict();
@@ -61,7 +62,7 @@ static OSStatus tile_start(CMBaseObjectRef o, VTEncoderSessionRef session, CFDic
         !tile_number(attrs,kCVPixelBufferPlaneAlignmentKey,tile_buffer_align)) goto done;
     CFDictionarySetValue(req,CFSTR("EncoderSupportsSourcePadding"),kCFBooleanTrue);
     CFDictionarySetValue(attrs,kCVPixelBufferPixelFormatTypeKey,fmts);
-    fprintf(stderr,"mapple hvc1 tile start %dx%d hardware preference %d\n",w,h,
+    os_log(OS_LOG_DEFAULT,"mapple hvc1 tile start %dx%d hardware preference %d",w,h,
         spec && CFDictionaryGetValue(spec,CFSTR("EnableHardwareAcceleratedVideoEncoder"))==kCFBooleanTrue);
     st = tile_attributes(session,dims,attrs);
     if (!st) st = tile_requirements(session,attrs,req);
@@ -92,7 +93,9 @@ static OSStatus tile_apply(struct tile_policy *p, CFStringRef key, CFTypeRef val
             p->qp = (int)n;
         }
     } else if (CFEqual(key,CFSTR("ProfileLevel"))) {
-        if (!CFEqual(value,CFSTR("HEVC_Main_AutoLevel"))) return ERR_NOT_SUPPORTED;
+        /* CMPhoto asks for MainStill for a single 8-bit 4:2:0 picture. */
+        if (!CFEqual(value,CFSTR("HEVC_Main_AutoLevel")) && !CFEqual(value,CFSTR("HEVC_MainStill_AutoLevel")))
+            return ERR_NOT_SUPPORTED;
     } else if (CFEqual(key,CFSTR("AllowTemporalCompression")) || CFEqual(key,CFSTR("AllowFrameReordering")) ||
                CFEqual(key,CFSTR("Lossless"))) {
         if (value != kCFBooleanFalse) return ERR_NOT_SUPPORTED;
@@ -136,6 +139,7 @@ static OSStatus tile_set(CMBaseObjectRef o, CFStringRef k, CFTypeRef v)
     pthread_mutex_lock(&s->lock);
     OSStatus st = tile_apply(&s->policy,k,v);
     pthread_mutex_unlock(&s->lock);
+    if (st) os_log(OS_LOG_DEFAULT,"mapple hvc1 property %{public}@ = %{public}@ refused %d",k,v,(int)st);
     return st;
 }
 struct tile_updates { struct tile_policy policy; OSStatus status; };
@@ -157,6 +161,7 @@ static OSStatus tile_set_many(CMBaseObjectRef o, CFDictionaryRef d)
     if (!u.status && qp) u.status = tile_apply(&u.policy,CFSTR("InitialQPI"),qp);
     if (!u.status) s->policy = u.policy;
     pthread_mutex_unlock(&s->lock);
+    if (u.status) os_log(OS_LOG_DEFAULT,"mapple hvc1 properties %{public}@ refused %d",d,(int)u.status);
     return u.status;
 }
 static OSStatus tile_supported(CMBaseObjectRef o, CFDictionaryRef *out)
@@ -165,9 +170,23 @@ static OSStatus tile_supported(CMBaseObjectRef o, CFDictionaryRef *out)
     if (!out) return ERR_PARAM;
     CFMutableDictionaryRef d = tile_dict();
     if (!d) return ERR_ALLOC;
-    add_supported(d,k_quality,k_prop_type_number);
-    add_supported(d,CFSTR("InitialQPI"),k_prop_type_number);
-    add_supported(d,k_profile_level,k_prop_type_enum);
+    /* A tile session passes the encoder only the keys listed here; any other key is -12900 there. */
+    const struct { CFStringRef key; CFStringRef *type; } keys[] = {
+        { CFSTR("Quality"), &k_prop_type_number }, { CFSTR("InitialQPI"), &k_prop_type_number },
+        { CFSTR("ProfileLevel"), &k_prop_type_enum }, { CFSTR("AllowTemporalCompression"), &k_prop_type_boolean },
+        { CFSTR("AllowFrameReordering"), &k_prop_type_boolean }, { CFSTR("Lossless"), &k_prop_type_boolean },
+        { CFSTR("ColorPrimaries"), &k_prop_type_enum }, { CFSTR("TransferFunction"), &k_prop_type_enum },
+        { CFSTR("YCbCrMatrix"), &k_prop_type_enum }, { CFSTR("ChromaLocationTopField"), &k_prop_type_enum },
+        { CFSTR("ChromaLocationBottomField"), &k_prop_type_enum }, { CFSTR("InputPixelFormat"), &k_prop_type_number },
+        { CFSTR("Usage"), &k_prop_type_number }, { CFSTR("MaxKeyFrameInterval"), &k_prop_type_number },
+        { CFSTR("SourceFrameCount"), &k_prop_type_number }, { CFSTR("InputQueueMaxCount"), &k_prop_type_number },
+        { CFSTR("AllowPixelTransfer"), &k_prop_type_boolean }, { CFSTR("Priority"), &k_prop_type_number },
+        { CFSTR("RealTime"), &k_prop_type_boolean }, { CFSTR("InitialQPP"), &k_prop_type_number },
+        { CFSTR("EnableRCDriver"), &k_prop_type_boolean }, { CFSTR("EnableRCFW"), &k_prop_type_boolean },
+        { CFSTR("QuantizationScalingMatrixPreset"), &k_prop_type_number },
+        { CFSTR("EnableQPModulation"), &k_prop_type_boolean },
+    };
+    for (size_t i=0; i<sizeof keys / sizeof keys[0]; i++) add_supported(d,keys[i].key,*keys[i].type);
     *out = d;
     return 0;
 }
@@ -328,13 +347,13 @@ bool mapple_tile_register(void)
     if (!d) return false;
     CFDictionarySetValue(d,CFSTR("CMClassImplementationID"),CFSTR("org.openmapple.videoencoder.kvazaar.tiles"));
     CFDictionarySetValue(d,CFSTR("IsHardwareAccelerated"),kCFBooleanFalse);
-    const void *main_profile=CFSTR("HEVC_Main_AutoLevel");
-    CFArrayRef profiles=CFArrayCreate(NULL,&main_profile,1,&kCFTypeArrayCallBacks);
+    const void *main_profiles[]={CFSTR("HEVC_Main_AutoLevel"),CFSTR("HEVC_MainStill_AutoLevel")};
+    CFArrayRef profiles=CFArrayCreate(NULL,main_profiles,2,&kCFTypeArrayCallBacks);
     if (!profiles) { CFRelease(d); return false; }
     CFDictionarySetValue(d,CFSTR("SupportedProfileArray"),profiles);
     CFRelease(profiles);
     OSStatus st=register_encoder(kCMVideoCodecType_HEVC,d,tile_create);
     CFRelease(d);
-    fprintf(stderr,"mapple hvc1 tile registration %d\n",(int)st);
+    os_log(OS_LOG_DEFAULT,"mapple hvc1 tile registration %d",(int)st);
     return !st;
 }
