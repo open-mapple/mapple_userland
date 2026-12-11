@@ -21,7 +21,10 @@ def make(path, mib, age):
 
 with tempfile.TemporaryDirectory() as root:
     exe = os.path.join(root, 'logcap')
-    subprocess.run(['clang', '-O2', '-Wall', '-Werror', '-DLOG_ROOT="%s"' % root, '-o', exe,
+    sym = os.path.join(root, 'symcache')
+    proc = os.path.join(root, 'lcsymtest')
+    subprocess.run(['clang', '-O2', '-Wall', '-Werror', '-DLOG_ROOT="%s"' % root, '-DSYMCACHE_DIR="%s"' % sym,
+                    '-DSYMCACHE_PROC="lcsymtest"', '-o', exe,
                     os.path.join(HERE, '..', 'logcap.c')], check=True)
     for d in ('Persist', 'Special', 'Signpost', 'HighVolume'):
         os.mkdir(os.path.join(root, d))
@@ -41,7 +44,13 @@ with tempfile.TemporaryDirectory() as root:
     make(p('HighVolume', 'new.tracev3'), 8, 100)
     os.symlink(p('Persist', 'c.tracev3'), p('HighVolume', 'link.tracev3'))
     os.mkdir(p('HighVolume', 'dir.tracev3'))
+    # the symbol cache: 130 MiB in one file over a 64 limit goes, newest or not, and its holder is killed
+    os.mkdir(sym)
+    make(os.path.join(sym, '22H374'), 130, 100)
+    subprocess.run(['cp', '/bin/sleep', proc], check=True)
+    holder = subprocess.Popen([proc, '60'])
     out = subprocess.run([exe, 'once'], check=True, capture_output=True, text=True)
+    assert holder.wait(timeout=5) == -9
 
     def left(d):
         return sorted(os.listdir(os.path.join(root, d)))
@@ -51,7 +60,10 @@ with tempfile.TemporaryDirectory() as root:
     assert left('HighVolume') == ['dir.tracev3', 'link.tracev3', 'new.tracev3'], left('HighVolume')
     assert out.stdout.splitlines() == [
         'logcap: %s/Persist: 2 removed, 120 -> 70 MiB' % root,
-        'logcap: %s/HighVolume: 1 removed, 16 -> 8 MiB' % root], out.stdout
+        'logcap: %s/HighVolume: 1 removed, 16 -> 8 MiB' % root,
+        'logcap: %s: 1 removed, 130 -> 0 MiB' % sym,
+        'logcap: lcsymtest (%d) killed' % holder.pid], out.stdout
+    assert os.listdir(sym) == []
     assert out.stderr == ''
     assert subprocess.run([exe, 'once'], capture_output=True, text=True).stdout == ''
 print('logcap: ok')
