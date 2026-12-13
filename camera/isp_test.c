@@ -249,6 +249,87 @@ ae_check(void)
 	printf("AE target: ok (0.20 asks %u lines, gain %#x)\n", c.a, c.b);
 }
 
+/* the kernel's exposure clamp (mtk_cam_jn1.h), with or without its whole groups of 4 lines */
+static void
+kernel_sets(struct redwood_camera_frame *k, const struct redwood_camera_command *c, bool groups_of_4)
+{
+	uint32_t want = c->c ? c->c : c->a > 0xffff - 8 ? 0xffff : c->a + 8;
+	uint32_t fl = want < 0x125b ? 0x125b : want > 0xffff ? 0xffff : want;
+	uint32_t l = c->a < 4 ? 4 : c->a > fl - 8 ? fl - 8 : c->a;
+
+	k->exposure_lines = groups_of_4 ? l & ~3u : l;
+	k->gain = c->b < 0x20 ? 0x20 : c->b > 0x800 ? 0x800 : c->b;
+	k->frame_lines = fl;
+}
+
+static void
+ae_ack_check(void)
+{
+	struct redwood_camera_frame k0 = { .line_ns = 7093, .exposure_lines = 1000, .gain = 32, .gain_unity = 32,
+	    .gain_max = 2048, .frame_lines = 4699, .frame_lines_min = 4699, .frame_lines_max = 65535, .margin = 8 }, k;
+	struct isp_stats dark = { .mean = { 5, 5, 5 }, .bright = 10 };
+	struct redwood_camera_command c, first;
+	struct isp isp;
+	int n;
+
+	/* without the switch, as on the phone: 1410 asked, 1408 set, and AE waits for 1410 that never comes */
+	k = k0;
+	isp_init(&isp);
+	isp.max_frame_lines = 4699;
+	assert(isp_ae(&isp, &k, &dark, &c) && c.a == 1410 && c.b == 34);
+	kernel_sets(&k, &c, true);
+	assert(k.exposure_lines == 1408);
+	for (n = 0; n < 100; n++) {
+		assert(!isp_ae(&isp, &k, &dark, &c));
+	}
+	printf("AE ack off: asked 1410/34, set 1408/34, 100 turns refused\n");
+
+	/* with it, against both kernels: what is asked is what is set, and the next turn goes on */
+	for (int r = 0; r < 2; r++) {
+		k = k0;
+		isp_init(&isp);
+		isp.max_frame_lines = 4699;
+		isp.ae_ack = true;
+		assert(isp_ae(&isp, &k, &dark, &c) && c.a == 1408 && c.b == 34);
+		isp_ae_sent(&isp, true);
+		kernel_sets(&k, &c, r == 0);
+		assert(k.exposure_lines == c.a && k.gain == c.b);
+		for (n = 0; n < 20 && isp_ae(&isp, &k, &dark, &c); n++) {
+			assert(c.a % 4 == 0 && c.b >= 0x20 && c.b <= 0x800 && (c.c == 0 || c.a <= c.c - 8));
+			isp_ae_sent(&isp, true);
+			kernel_sets(&k, &c, r == 0);
+			assert(k.exposure_lines == c.a && k.gain == c.b);
+		}
+		assert(n > 1 && !isp.ae_held);
+		printf("AE ack on, kernel %s: 1408/34 first, %d asks in a row each set as asked (last %u/%#x)\n",
+		    r == 0 ? "in groups of 4" : "by the line", n + 1, k.exposure_lines, k.gain);
+	}
+
+	/* a write that failed is not waited for: the same ask again at the next turn */
+	k = k0;
+	isp_init(&isp);
+	isp.max_frame_lines = 4699;
+	isp.ae_ack = true;
+	assert(isp_ae(&isp, &k, &dark, &first));
+	isp_ae_sent(&isp, false);
+	assert(isp_ae(&isp, &k, &dark, &c) && c.a == first.a && c.b == first.b);
+	printf("AE ack on, write failed: asked again at once, %u/%#x\n", c.a, c.b);
+
+	/* never in the frames: given up after ISP_AE_WAITS turns, asked again from the frames' exposure, never more */
+	isp_ae_sent(&isp, true);
+	int asks = 1, turns = 0;
+	while (!isp.ae_held && turns < 1000) {
+		turns++;
+		if (isp_ae(&isp, &k, &dark, &c)) {
+			assert(c.a == first.a && c.b == first.b);       /* the gain never climbs on a missing answer */
+			isp_ae_sent(&isp, true);
+			asks++;
+		}
+	}
+	assert(isp.ae_held && asks == 3 && !isp_ae(&isp, &k, &dark, &c));
+	printf("AE ack on, no answer: %d asks of %u/%#x over %d turns, then AE stopped\n", asks, first.a, first.b, turns);
+}
+
 int
 main(void)
 {
@@ -260,6 +341,7 @@ main(void)
 	scale_check();
 	sharpen_check();
 	ae_check();
+	ae_ack_check();
 	printf("isp: ok\n");
 	return 0;
 }

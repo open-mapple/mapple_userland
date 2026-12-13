@@ -1727,16 +1727,18 @@ worker_body(void *context)
 		return NULL;
 	}
 	isp_init(&isp);
-	bool par_16_9 = env_on("MAPPLE_CAM_PAR_16_9");
+	bool par_16_9 = env_on("MAPPLE_CAM_PAR_16_9"), ae_held_said = false;
 
 	/* MAPPLE_CAM_FIXED=1: the integer drawing; MAPPLE_CAM_AE_TARGET=t: AE holds green at t of white (0.05 to 0.5) */
 	isp.fixed = env_on("MAPPLE_CAM_FIXED");
+	isp.ae_ack = env_on("MAPPLE_CAM_AE_ACK");
 	if (cam_switch("MAPPLE_CAM_AE_TARGET") != NULL) {
 		float t = strtof(cam_switch("MAPPLE_CAM_AE_TARGET"), NULL);
 
 		isp.ae_target = t >= 0.05f && t <= 0.5f ? t : 0;
 	}
-	say("isp: %s drawing, AE target %.2f of white", isp.fixed ? "integer" : "float", isp.ae_target > 0 ? isp.ae_target : 0.15);
+	say("isp: %s drawing, AE target %.2f of white, PAR_16_9 %d, AE_ACK %d", isp.fixed ? "integer" : "float",
+	    isp.ae_target > 0 ? isp.ae_target : 0.15, par_16_9, isp.ae_ack);
 
 	{
 		/* the tone curve's contrast (redwood-contrast in the tuning directory, 0 to 1; 0.35 if absent) */
@@ -1914,7 +1916,19 @@ worker_body(void *context)
 			isp.max_frame_lines = (uint32_t)(f->frame_lines_min * k);
 		}
 		if (stats_frame && !s->ae_locked && isp_ae(&isp, f, &st, &c)) {
-			(void)write(device, &c, sizeof(c));
+			ssize_t n = write(device, &c, sizeof(c));
+
+			if (isp.ae_ack) {
+				isp_ae_sent(&isp, n == (ssize_t)sizeof(c));
+				if (n != (ssize_t)sizeof(c)) {
+					say("ae: exposure %u lines, gain %#x not written (%s)", c.a, c.b, n < 0 ? strerror(errno) : "short");
+				}
+			}
+		}
+		if (isp.ae_held && !ae_held_said) {
+			ae_held_said = true;
+			say("ae: %u asks in a row never showed in the frames (last %u lines, gain %#x; frames have %u, %#x): AE stopped",
+			    isp.ae_misses, isp.asked_lines, isp.asked_gain, f->exposure_lines, f->gain);
 		}
 		if (s->af_now) {
 			s->af_now = false;

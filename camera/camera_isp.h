@@ -105,6 +105,10 @@ struct isp {
 	uint8_t         gamma[4096];    /* linear (959 above black is 3836) to 8 bits, sRGB's curve */
 	uint32_t        asked_lines, asked_gain, asked_frame_lines;     /* what AE asked for last */
 	bool            asked;
+	bool            ae_ack;         /* AE asks only for what the sensor's mode can take, and stops waiting for an answer */
+	uint32_t        ae_waits;       /* AE's turns since the last ask, while it isn't in the frames */
+	uint32_t        ae_misses;      /* asks in a row never seen in the frames */
+	bool            ae_held;        /* AE stopped after too many of those */
 	uint32_t        max_frame_lines;        /* the longest frame AE may ask for (0: twice the shortest) */
 	struct isp_tuning *tuning;              /* isp_load_tuning()'s, or none */
 	float           ae_target;      /* the green level AE holds, a fraction of white (0: 0.15) */
@@ -125,6 +129,8 @@ uint32_t isp_window_green(const struct isp *isp, const struct redwood_camera_fra
 void isp_measure(const struct isp *isp, const struct redwood_camera_frame *f, const uint8_t *raw, struct isp_stats *s);
 /* the exposure for the frames to come: true, and the command filled in, when it should change */
 bool isp_ae(struct isp *isp, const struct redwood_camera_frame *f, const struct isp_stats *s, struct redwood_camera_command *c);
+/* with ae_ack: whether isp_ae's command was written whole; one that wasn't is not waited for */
+void isp_ae_sent(struct isp *isp, bool written);
 /*
  * The white balance: grey world -- of the nearly grey, when enough is -- kept to the line of the
  * tuning's reference lights when there is one, a little of the way at a time.

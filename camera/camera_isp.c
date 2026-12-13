@@ -17,6 +17,9 @@
 
 #define WHITE           959             /* 1023 less the black level of 64 */
 #define LUT_WHITE       3836            /* WHITE in the gamma table's steps */
+#define ISP_AE_LINE_STEP 4              /* (ae_ack) the kernel's exposure is in whole groups of this many lines */
+#define ISP_AE_WAITS    8               /* (ae_ack) AE's turns an ask may take to show in the frames */
+#define ISP_AE_MISSES   3               /* (ae_ack) asks in a row never seen before AE stops */
 
 void
 isp_init(struct isp *isp)
@@ -323,6 +326,37 @@ isp_measure(const struct isp *isp, const struct redwood_camera_frame *f, const u
 }
 
 /*
+ * What the kernel will set for an ask (mtk_cam_jn1.h, cam_jn1_ae_clamp): the frame within the mode's, the lines
+ * from 4 to the frame less the margin and in whole groups of 4 (hs_video's binning), the gain within its limits.
+ * The gain makes up what the rounding takes from the lines.
+ */
+static void
+ae_normalise(const struct redwood_camera_frame *f, uint32_t *lines, uint32_t *gain, uint32_t *frame_lines)
+{
+	uint32_t fmax = f->frame_lines_max ? f->frame_lines_max : 0xffff;
+	uint32_t want = *frame_lines ? *frame_lines : *lines > fmax - f->margin ? fmax : *lines + f->margin;
+	uint32_t fl = want < f->frame_lines_min ? f->frame_lines_min : want > fmax ? fmax : want;
+	uint32_t l = *lines > fl - f->margin ? fl - f->margin : *lines;
+	double g;
+
+	l = (l < ISP_AE_LINE_STEP ? ISP_AE_LINE_STEP : l) / ISP_AE_LINE_STEP * ISP_AE_LINE_STEP;
+	g = (double)*gain * *lines / l;
+	g = g < f->gain_unity ? f->gain_unity : g > f->gain_max ? f->gain_max : g;
+	*lines = l;
+	*gain = (uint32_t)g;
+	*frame_lines = *frame_lines ? fl : 0;
+}
+
+void
+isp_ae_sent(struct isp *isp, bool written)
+{
+	if (!written) {
+		isp->asked = false;
+		isp->digital_next = isp->digital;
+	}
+}
+
+/*
  * Green's mean towards 15 % of white, unless that would put 1 % of the picture into white. The
  * exposure, longest first: the frame's lines at the shortest frame, then gain to 16x, then frames up
  * to max_frame_lines, then gain to the most; beyond that, digital gain (up to 4x).
@@ -335,9 +369,22 @@ isp_ae(struct isp *isp, const struct redwood_camera_frame *f, const struct isp_s
 	uint32_t lines, gain, frame_lines = 0;
 	double digital = 1;
 
-	if (isp->asked && (f->exposure_lines != isp->asked_lines || f->gain != isp->asked_gain)) {
-		return false;                   /* (the last change not in the frames yet) */
+	if (isp->ae_held) {
+		return false;
 	}
+	if (isp->asked && (f->exposure_lines != isp->asked_lines || f->gain != isp->asked_gain)) {
+		if (!isp->ae_ack || ++isp->ae_waits < ISP_AE_WAITS) {
+			return false;           /* (the last change not in the frames yet) */
+		}
+		/* never seen: the frames' exposure is the one there is, and the next ask starts from it */
+		isp->asked = false;
+		isp->ae_waits = 0;
+		isp->digital_next = isp->digital;
+		isp->ae_held = ++isp->ae_misses >= ISP_AE_MISSES;
+		return false;
+	}
+	isp->ae_waits = 0;
+	isp->ae_misses = isp->asked ? 0 : isp->ae_misses;
 	/*
 	 * The digital gain changes with the frame that has the sensor's new exposure, not when it is asked for (two
 	 * frames earlier): the picture stepped twice for every change (2026-11-12, "exposure goes in steps").
@@ -409,6 +456,9 @@ isp_ae(struct isp *isp, const struct redwood_camera_frame *f, const struct isp_s
 			lines = band;
 			gain = f->gain_unity;
 		}
+	}
+	if (isp->ae_ack) {
+		ae_normalise(f, &lines, &gain, &frame_lines);
 	}
 	isp->digital_next = (float)digital;
 	isp->asked_lines = lines;
