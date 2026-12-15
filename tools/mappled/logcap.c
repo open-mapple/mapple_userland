@@ -1,7 +1,8 @@
 /*
  * logcap: keeps the unified log store's folders under fixed sizes. logd never trims its store here (CacheDelete
  * does not work on the non-APFS root) and a full root keeps the modem from starting. Started with no arguments by
- * mappled's autorun, runs as root: one pass an hour, oldest .tracev3 files first. `logcap once`: one pass, then exit.
+ * launchd (build/mapple's root-tweaks.py), runs as root: one pass an hour, oldest .tracev3 files first.
+ * `logcap once`: one pass, then exit.
  * coresymbolicationd's cache, rebuilt after a crash report, is trimmed the same way, its newest file included; the
  * daemon keeps the file open, so it is killed too (launchd starts it again on demand).
  */

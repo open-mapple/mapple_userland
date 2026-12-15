@@ -59,5 +59,5 @@ build "$DIR/mapple-nanoregistry" "$HERE/mapple-nanoregistry.m" -fobjc-arc -frame
 # mapple-usbd (PTP + usbmux of the std USB persona, docs/VIVA-USB-PERSONA.md), next to mappled
 build "$DIR/mapple-usbd" "$HERE/mapple-usbd.c"
 file "$DIR/mapple-usbd"
-# logcap (keeps the log store's folders under fixed sizes: logcap.c), next to mappled; run from autorun
+# logcap (keeps the log store's folders under fixed sizes: logcap.c), next to mappled
 build "$DIR/logcap" "$HERE/logcap.c"
