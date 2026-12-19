@@ -7,7 +7,8 @@
  * HardwarePlatform t8010 or t8011); this gives the same answer here. The lock screen, the editor after a cell is tapped
  * and the set wallpaper do not use this class and stay live.
  *
- * Loaded by the tweak loader (mp_inject=1) from /var/jb/usr/lib/TweakInject, PosterBoard only (staticgallery.plist).
+ * The kernel puts it into PosterBoard alone (/usr/lib/mapple, mp_gallery: on unless 0); it is no tweak, and the
+ * jailbreak's switch and safe boot leave it on.
  */
 #include <objc/runtime.h>
 #include <os/log.h>
